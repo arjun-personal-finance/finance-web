@@ -1321,7 +1321,7 @@ export default function ViewDataSection() {
         </div>
       ) : (
         <div className="bg-gray-50 p-4 rounded-md text-sm text-gray-600">
-          No latest data available. Click "Load Data" to fetch.
+          No latest data available. Click &quot;Load Data&quot; to fetch.
         </div>
       )}
 

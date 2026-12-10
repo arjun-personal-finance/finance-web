@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import IngestionSection from '@/components/IngestionSection'
+import AdvancesDeclineIngestionSection from '@/components/AdvancesDeclineIngestionSection'
 import { isAuthenticated, isAdmin } from '@/lib/auth'
 
 export default function AdminPage() {
@@ -56,6 +57,7 @@ export default function AdminPage() {
         </div>
 
         <IngestionSection />
+        <AdvancesDeclineIngestionSection />
       </div>
     </main>
   )
