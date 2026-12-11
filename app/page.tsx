@@ -43,6 +43,12 @@ export default function Home() {
       href: '/cot',
       icon: '📊',
     },
+    {
+      name: 'Historical Advance/Declines',
+      description: 'NSE advance/decline line, ratio and breadth momentum vs Nifty',
+      href: '/advance-decline',
+      icon: '📈',
+    },
   ]
 
   if (isAdminUser) {
