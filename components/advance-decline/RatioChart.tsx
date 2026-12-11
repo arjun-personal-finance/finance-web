@@ -12,7 +12,6 @@ interface RatioChartProps {
   points: AdPoint[]
   quotes: QuoteLine[]
   indexed: boolean
-  smaPeriods: number[]
   zoom: ZoomRange | null
   onZoomChange: (zoom: ZoomRange | null) => void
   height?: number
@@ -25,7 +24,7 @@ const GUIDES = [
 ]
 
 /** Daily A/D ratio (left axis, starts at 0, never clipped) + SMA lines vs quote(s) (right axis). */
-export default function RatioChart({ points, quotes, indexed, smaPeriods, zoom, onZoomChange, height = 340 }: RatioChartProps) {
+export default function RatioChart({ points, quotes, indexed, zoom, onZoomChange, height = 340 }: RatioChartProps) {
   const chartRef = useRef<HighchartsReact.RefObject>(null)
   const onZoomRef = useLatest(onZoomChange)
   const [guides, setGuides] = useState(true)
@@ -42,15 +41,6 @@ export default function RatioChart({ points, quotes, indexed, smaPeriods, zoom, 
         lineWidth: 1.2,
         custom: { format: 'dec2' },
       },
-      ...smaPeriods.map((period, i): Highcharts.SeriesOptionsType => ({
-        type: 'line',
-        name: `SMA(${period}) of ratio`,
-        data: points.map((p, j) => [xs[j], p.ma?.[String(period)] ?? null]),
-        yAxis: 0,
-        color: COLORS.sma[i % COLORS.sma.length],
-        lineWidth: 1.6,
-        custom: { format: 'dec2' },
-      })),
       ...quotes.map((q, i): Highcharts.SeriesOptionsType => ({
         type: 'line',
         name: q.label,
@@ -84,7 +74,7 @@ export default function RatioChart({ points, quotes, indexed, smaPeriods, zoom, 
       onExtremes: (e) => makeExtremesHandler((z) => onZoomRef.current?.(z))(e),
     })
     return { ...base, yAxis, series }
-  }, [points, quotes, indexed, smaPeriods, guides, height, xs, onZoomRef])
+  }, [points, quotes, indexed, guides, height, xs, onZoomRef])
 
   useApplyZoom(chartRef, zoom, points)
 

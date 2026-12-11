@@ -82,7 +82,7 @@ export interface AdPoint {
   ratio: number // advances / declines, 2 decimals (as published by NSE)
   net: number // advances - declines
   cum_ad: number // running sum of net, starts at the first point of the loaded window
-  ma?: Record<string, number | null> // SMA of ratio, only if requested
+  ma?: Record<string, number | null> // // SMA of cum_ad (same scale as the A/D line), only if requested
   ema?: Record<string, number | null> // EMA of net advances, only if requested
 }
 
@@ -174,7 +174,7 @@ export async function describeErrorResponse(response: Response): Promise<string>
 export interface FetchAdOptions {
   dataset: Dataset
   timeframe: string
-  ma: number[] // SMA periods of the A/D ratio
+  ma: number[] // MA periods of the cumulative A/D line
   ema: number[] // EMA periods of net advances
   signal?: AbortSignal
 }

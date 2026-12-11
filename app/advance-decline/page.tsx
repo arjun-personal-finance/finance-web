@@ -27,7 +27,7 @@ import type { ZoomRange } from '@/components/advance-decline/chartCommon'
 const INITIAL_CONTROLS: ControlsState = {
   dataset: 'daily',
   timeframe: DEFAULT_TIMEFRAME.daily,
-  ratioSmaPeriods: [],
+  cumSmaPeriods: [],
   netEmaPeriod: DEFAULT_NET_EMA.daily,
   indexLabel: INDEX_OPTIONS[0].label,
   compareEnabled: false,
@@ -73,8 +73,8 @@ export default function AdvanceDeclinePage() {
   }, [ready])
 
   // ---- A/D series ----------------------------------------------------------
-  const { dataset, timeframe, ratioSmaPeriods, netEmaPeriod } = controls
-  const sma = useMemo(() => [...ratioSmaPeriods].sort((a, b) => a - b), [ratioSmaPeriods])
+  const { dataset, timeframe, cumSmaPeriods, netEmaPeriod } = controls
+  const sma = useMemo(() => [...cumSmaPeriods].sort((a, b) => a - b), [cumSmaPeriods])
 
   useEffect(() => {
     if (!ready) return
@@ -242,9 +242,9 @@ export default function AdvanceDeclinePage() {
 
         {visible && points.length > 0 && (
           <div className={`space-y-6 transition-opacity ${loading ? 'opacity-60' : ''}`} aria-busy={loading}>
-            <AdLineChart points={points} quotes={quoteLines} indexed={indexed} dataset={dataset} zoom={zoom} onZoomChange={setZoom} />
+            <AdLineChart points={points} maPeriods={visible.ma_periods} quotes={quoteLines} indexed={indexed} dataset={dataset} zoom={zoom} onZoomChange={setZoom} />
             <NetAdvancesChart points={points} emaPeriod={netEmaPeriod} zoom={zoom} onZoomChange={setZoom} />
-            <RatioChart points={points} quotes={quoteLines} indexed={indexed} smaPeriods={sma} zoom={zoom} onZoomChange={setZoom} />
+            <RatioChart points={points} quotes={quoteLines} indexed={indexed} zoom={zoom} onZoomChange={setZoom} />
             {dataset === 'monthly' && (
               <p className="text-xs text-gray-500">
                 Monthly values are NSE monthly averages of the daily counts, so the cumulative line is a proxy.

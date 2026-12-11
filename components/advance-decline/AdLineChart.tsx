@@ -10,6 +10,7 @@ import type { ZoomRange } from './chartCommon'
 
 interface AdLineChartProps {
   points: AdPoint[]
+  maPeriods: number[] // NEW: periods the backend computed (use data.ma_periods)
   quotes: QuoteLine[]
   indexed: boolean // quotes are rebased to 100 (Compare mode)
   dataset: Dataset
@@ -19,7 +20,7 @@ interface AdLineChartProps {
 }
 
 /** Cumulative A/D line (left axis) vs quote(s) (right axis). Owns the range slider that drives all charts. */
-export default function AdLineChart({ points, quotes, indexed, dataset, zoom, onZoomChange, height = 420 }: AdLineChartProps) {
+export default function AdLineChart({ points, maPeriods, quotes, indexed, dataset, zoom, onZoomChange, height = 420 }: AdLineChartProps) {
   const chartRef = useRef<HighchartsReact.RefObject>(null)
   const onZoomRef = useLatest(onZoomChange)
   const xs = useMemo(() => points.map((p) => isoToUtcMs(p.date)), [points])
@@ -37,6 +38,16 @@ export default function AdLineChart({ points, quotes, indexed, dataset, zoom, on
         lineWidth: 1.2,
         custom: { format: 'compact' },
       },
+      ...maPeriods.map((period, k): Highcharts.SeriesOptionsType => ({
+        type: 'line',
+        name: `SMA ${period} of AD Line`,
+        data: points.map((p, i) => [xs[i], p.ma?.[String(period)] ?? null]),
+        yAxis: 0,
+        color: COLORS.sma[k % COLORS.sma.length],
+        lineWidth: 1.2,
+        dashStyle: 'ShortDash',
+        custom: { format: 'compact' },
+      })),
       ...quotes.map((q, i): Highcharts.SeriesOptionsType => ({
         type: 'line',
         name: q.label,
@@ -57,7 +68,7 @@ export default function AdLineChart({ points, quotes, indexed, dataset, zoom, on
       onExtremes: (e) => makeExtremesHandler((z) => onZoomRef.current?.(z))(e),
     })
     return { ...base, yAxis, series }
-  }, [points, quotes, indexed, dataset, height, xs, onZoomRef])
+  }, [points, maPeriods, quotes, indexed, dataset, height, xs, onZoomRef])
 
   useApplyZoom(chartRef, zoom, points)
 

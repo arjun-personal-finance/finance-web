@@ -14,7 +14,7 @@ import QuoteSelector from './QuoteSelector'
 export interface ControlsState {
   dataset: Dataset
   timeframe: string // backend value, lowercase ('1y', 'all', ...)
-  ratioSmaPeriods: number[]
+  cumSmaPeriods: number[]
   netEmaPeriod: number
   indexLabel: string
   compareEnabled: boolean
@@ -35,7 +35,7 @@ const pill = (active: boolean) =>
 export default function ControlBar({
   dataset,
   timeframe,
-  ratioSmaPeriods,
+  cumSmaPeriods,
   netEmaPeriod,
   indexLabel,
   compareEnabled,
@@ -47,12 +47,12 @@ export default function ControlBar({
   const switchDataset = (next: Dataset) => {
     if (next === dataset) return
     // Periods valid for daily (e.g. SMA 200) are rejected by the monthly API, so reset them together.
-    onChange({ dataset: next, timeframe: DEFAULT_TIMEFRAME[next], ratioSmaPeriods: [], netEmaPeriod: DEFAULT_NET_EMA[next] })
+    onChange({ dataset: next, timeframe: DEFAULT_TIMEFRAME[next], cumSmaPeriods: [], netEmaPeriod: DEFAULT_NET_EMA[next] })
   }
 
   const toggleSma = (p: number) =>
     onChange({
-      ratioSmaPeriods: ratioSmaPeriods.includes(p) ? ratioSmaPeriods.filter((x) => x !== p) : [...ratioSmaPeriods, p],
+      cumSmaPeriods: cumSmaPeriods.includes(p) ? cumSmaPeriods.filter((x) => x !== p) : [...cumSmaPeriods, p],
     })
 
   return (
@@ -91,19 +91,19 @@ export default function ControlBar({
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-sm font-medium text-gray-700">
-              Ratio SMA ({dataset === 'daily' ? 'trading days' : 'months'}):
+              Cumalative A/D SMA ({dataset === 'daily' ? 'trading days' : 'months'}):
             </span>
-            <span className="text-xs text-gray-500">{ratioSmaPeriods.length || 'none'}</span>
+            <span className="text-xs text-gray-500">{cumSmaPeriods.length || 'none'}</span>
           </div>
           <div className="flex flex-wrap gap-2">
             {RATIO_SMA_OPTIONS[dataset].map((p) => (
               <button
                 key={p}
                 type="button"
-                aria-pressed={ratioSmaPeriods.includes(p)}
+                aria-pressed={cumSmaPeriods.includes(p)}
                 onClick={() => toggleSma(p)}
                 className={`px-2.5 py-1 text-xs rounded border transition-colors ${
-                  ratioSmaPeriods.includes(p)
+                  cumSmaPeriods.includes(p)
                     ? 'bg-orange-100 text-orange-700 border-orange-300 font-semibold'
                     : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50'
                 }`}
