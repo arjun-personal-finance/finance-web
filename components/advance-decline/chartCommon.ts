@@ -71,18 +71,23 @@ export function useApplyZoom(chartRef: RefObject<{ chart?: Highcharts.Chart } | 
 const escapeHtml = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
+interface SharedTooltipContext {
+  x: number
+  points?: {
+    y: number | null
+    color?: string
+    series: { name: string; userOptions: { custom?: { format?: ValueFormat } } }
+  }[]
+}
+
 /** Shared tooltip: date header + one row per series, formatted by series.custom.format. */
-export function sharedTooltipFormatter(this: Highcharts.Point): string {
-  const ctx = this as unknown as {
-    x: number
-    points?: { y: number | null; color?: string; series: { name: string; userOptions: { custom?: { format?: ValueFormat } } } }[]
-  }
-  const rows = (ctx.points ?? []).map((p) => {
+export function sharedTooltipFormatter(this: SharedTooltipContext): string {
+  const rows = (this.points ?? []).map((p) => {
     const fmt = p.series.userOptions.custom?.format
     const color = typeof p.color === 'string' ? p.color : '#555'
     return `<span style="color:${color}">●</span> ${escapeHtml(p.series.name)}: <b>${formatValue(fmt, p.y)}</b>`
   })
-  return `<b>${formatUtcMs(ctx.x)}</b><br/>${rows.join('<br/>')}`
+  return `<b>${formatUtcMs(this.x)}</b><br/>${rows.join('<br/>')}`
 }
 
 /** Options common to all three stacked charts. */
@@ -99,7 +104,7 @@ export function baseOptions(opts: {
     scrollbar: { enabled: false },
     navigator: { enabled: !!opts.navigator, height: 36 },
     legend: { enabled: true, align: 'left', verticalAlign: 'bottom', symbolRadius: 0, symbolWidth: 14, symbolHeight: 14 },
-    tooltip: { shared: true, split: false, formatter: sharedTooltipFormatter },
+    tooltip: { shared: true, split: false, formatter: sharedTooltipFormatter as unknown as Highcharts.TooltipFormatterCallbackFunction},
     xAxis: {
       type: 'datetime',
       crosshair: true,
