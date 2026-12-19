@@ -44,7 +44,7 @@ export default function Home() {
       icon: '📊',
     },
     {
-      name: 'Historical Advance/Declines',
+      name: 'Market Breadth',
       description: 'NSE advance/decline line, ratio and breadth momentum vs Nifty',
       href: '/advance-decline',
       icon: '📈',
