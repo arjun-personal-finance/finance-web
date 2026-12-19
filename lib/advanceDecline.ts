@@ -112,6 +112,9 @@ export interface MetaResponse {
 export interface QuotePoint {
   date: string // YYYY-MM-DD
   close: number
+  open?: number
+  high?: number
+  low?: number
 }
 
 /** One quote line aligned 1:1 with the A/D points (null => gap). */
@@ -204,20 +207,29 @@ export async function fetchAdvanceDeclineMeta(signal?: AbortSignal): Promise<Met
   return (await response.json()) as MetaResponse
 }
 
-/** Normalise whatever the price-history source returns into sorted, unique daily closes. */
+const toNum = (v: unknown): number =>
+  typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN
+
+/** Normalise whatever the price-history source returns into sorted, unique daily bars (OHLC kept when present). */
 export function normalizeQuotePoints(raw: unknown): QuotePoint[] {
   if (!Array.isArray(raw)) return []
-  const byDate = new Map<string, number>()
+  const byDate = new Map<string, QuotePoint>()
   for (const item of raw) {
     if (typeof item !== 'object' || item === null) continue
     const rec = item as Record<string, unknown>
     const date = typeof rec.date === 'string' ? rec.date.slice(0, 10) : ''
-    const close = typeof rec.close === 'number' ? rec.close : typeof rec.close === 'string' ? Number(rec.close) : NaN
-    if (/^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(close)) byDate.set(date, close)
+    const close = toNum(rec.close)
+    if (!ISO_RE.test(date) || !Number.isFinite(close)) continue
+    const point: QuotePoint = { date, close }
+    const open = toNum(rec.open)
+    const high = toNum(rec.high)
+    const low = toNum(rec.low)
+    if (Number.isFinite(open)) point.open = open
+    if (Number.isFinite(high)) point.high = high
+    if (Number.isFinite(low)) point.low = low
+    byDate.set(date, point)
   }
-  return Array.from(byDate, ([date, close]) => ({ date, close })).sort((a, b) =>
-    a.date < b.date ? -1 : a.date > b.date ? 1 : 0,
-  )
+  return Array.from(byDate.values()).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
 }
 
 // Daily closes for a symbol over [startDate, endDate] via the existing (authenticated) price-history source.

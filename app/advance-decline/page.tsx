@@ -22,6 +22,7 @@ import SummaryCards from '@/components/advance-decline/SummaryCards'
 import AdLineChart from '@/components/advance-decline/AdLineChart'
 import NetAdvancesChart from '@/components/advance-decline/NetAdvancesChart'
 import RatioChart from '@/components/advance-decline/RatioChart'
+import MarketStageSection from '@/components/advance-decline/MarketStageSection'
 import type { ZoomRange } from '@/components/advance-decline/chartCommon'
 
 const INITIAL_CONTROLS: ControlsState = {
@@ -122,7 +123,8 @@ export default function AdvanceDeclinePage() {
         if (hit) return { symbol, points: hit, error: null as string | null }
         try {
           const points = await fetchQuoteHistory(symbol, range.start, range.end)
-          quoteCache.current.set(cacheKey, points)
+          // Don't cache empty results: the price API returns [] on rate limits/errors
+          if (points.length > 0) quoteCache.current.set(cacheKey, points)
           return { symbol, points, error: null as string | null }
         } catch (e: unknown) {
           return { symbol, points: null, error: messageOf(e) }
@@ -174,11 +176,10 @@ export default function AdvanceDeclinePage() {
   return (
     <main className="min-h-screen bg-gray-50 p-4 md:p-8">
       <div className="max-w-7xl mx-auto space-y-6">
+        <MarketStageSection />
+
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <Link href="/" className="text-gray-600 hover:text-gray-900 mb-2 inline-block text-sm">
-              &larr; Back to Home
-            </Link>
             <h1 className="text-3xl font-bold text-gray-900">Historical Advance/Declines</h1>
             <p className="text-gray-600 text-sm">NSE advance/decline line, ratio and breadth momentum vs Nifty</p>
           </div>
