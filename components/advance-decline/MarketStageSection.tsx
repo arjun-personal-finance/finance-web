@@ -9,8 +9,10 @@ import { FullscreenButton, useFullscreen } from './fullscreen'
 
 type Timeframe = '1d' | '1wk' | '1mo'
 type ChartType = 'candles' | 'line'
-type Bar = { time: string; open: number; high: number; low: number; close: number }
+type Bar = { time: string; open: number; high: number; low: number; close: number; volume: number }
 type MaPoint = { time: string; value: number }
+type Slope = 'up' | 'flat' | 'down'
+type StageNo = 1 | 2 | 3 | 4
 
 const TIMEFRAMES: { value: Timeframe; label: string }[] = [
   { value: '1d', label: 'Daily' },
@@ -29,6 +31,19 @@ const DOWN = '#dc2626'
 const MA_COLOR = '#f59e0b'
 const LINE_COLOR = '#2563eb'
 
+// ---- stage tuning ----------------------------------------------------------
+const SLOPE_K = 0.25 // MA counts as rising/falling when its move over the lookback exceeds SLOPE_K x the average bar range
+const MIN_SLOPE_THR = 0.001 // never use a threshold below 0.1%
+const VOL_CONFIRM = 2 // Weinstein: breakout volume should be at least 2x the prior 4-bar average
+const VOL_BASE_BARS = 4
+
+const STAGE_CLS: Record<StageNo, string> = {
+  1: 'bg-blue-100 text-blue-800',
+  2: 'bg-green-100 text-green-800',
+  3: 'bg-amber-100 text-amber-800',
+  4: 'bg-red-100 text-red-800',
+}
+
 // ---- helpers ---------------------------------------------------------------
 const todayIso = () => new Date().toISOString().slice(0, 10)
 const yearsAgoIso = (n: number) => {
@@ -36,6 +51,7 @@ const yearsAgoIso = (n: number) => {
   d.setFullYear(d.getFullYear() - n)
   return d.toISOString().slice(0, 10)
 }
+const pct = (x: number) => `${x >= 0 ? '+' : ''}${(x * 100).toFixed(1)}%`
 
 function bucketKey(date: string, tf: Timeframe): string {
   if (tf === '1d') return date
@@ -52,14 +68,16 @@ function toBars(points: QuotePoint[], tf: Timeframe): Bar[] {
     const open = p.open ?? close
     const high = p.high ?? close
     const low = p.low ?? close
+    const volume = p.volume ?? 0
     const key = bucketKey(p.date, tf)
     const b = buckets.get(key)
     if (!b) {
-      buckets.set(key, { time: key, open, high, low, close })
+      buckets.set(key, { time: key, open, high, low, close, volume })
     } else {
       b.high = Math.max(b.high, high)
       b.low = Math.min(b.low, low)
       b.close = close // points arrive in date order, so the last close wins
+      b.volume += volume
     }
   }
   return [...buckets.values()].sort((a, b) => (a.time < b.time ? -1 : 1))
@@ -76,20 +94,233 @@ function sma(bars: Bar[], period: number): MaPoint[] {
   return out
 }
 
-// Rough Weinstein stage from price vs MA and MA slope (last ~5 bars)
-function stageOf(bars: Bar[], ma: MaPoint[]) {
-  if (bars.length === 0 || ma.length < 6) return null
-  const price = bars[bars.length - 1].close
-  const m = ma[ma.length - 1].value
-  const prev = ma[ma.length - 6].value
-  const slope = (m - prev) / prev
-  const rising = slope > 0.003
-  const falling = slope < -0.003
-  const above = price > m
-  if (above && rising) return { n: 2, label: 'Stage 2 – Advancing', cls: 'bg-green-100 text-green-800' }
-  if (!above && falling) return { n: 4, label: 'Stage 4 – Declining', cls: 'bg-red-100 text-red-800' }
-  if (above) return { n: 3, label: 'Stage 3 – Topping', cls: 'bg-amber-100 text-amber-800' }
-  return { n: 1, label: 'Stage 1 – Basing', cls: 'bg-blue-100 text-blue-800' }
+// ---- stage engine ------------------------------------------------------------
+interface StageResult {
+  n: StageNo
+  label: string
+  indicative: boolean // true unless Weekly + 30 MA (the standard Weinstein setup)
+  priceVsMa: number // fraction, e.g. 0.032 = 3.2% above the MA
+  slope: number // MA change over `lookback` bars, as a fraction
+  slopeThr: number // +/- threshold used for rising/falling
+  lookback: number
+  volume: { ratio: number; confirmed: boolean } | null
+}
+
+/** Typical bar range as a fraction of price. Falls back to close-to-close moves when the data has no real highs/lows. */
+function avgRangePct(bars: Bar[], n = 26): number {
+  const recent = bars.slice(-n)
+  let sum = 0
+  let cnt = 0
+  for (const b of recent) {
+    if (b.close > 0) {
+      sum += (b.high - b.low) / b.close
+      cnt++
+    }
+  }
+  const range = cnt ? sum / cnt : 0
+  if (range > 0.0005) return range
+  let s2 = 0
+  let c2 = 0
+  for (let i = 1; i < recent.length; i++) {
+    if (recent[i - 1].close > 0) {
+      s2 += Math.abs(recent[i].close / recent[i - 1].close - 1)
+      c2++
+    }
+  }
+  return c2 ? s2 / c2 : 0.01
+}
+
+/** Peak volume since the reference bar vs the average of the 4 bars before it. null when volume is missing (e.g. indices). */
+function volumeCheck(bars: Bar[], refIdx: number): { ratio: number; confirmed: boolean } | null {
+  const baseBars = bars.slice(Math.max(0, refIdx - VOL_BASE_BARS), refIdx)
+  if (baseBars.length < 2) return null
+  const base = baseBars.reduce((s, b) => s + b.volume, 0) / baseBars.length
+  if (!(base > 0)) return null
+  const peak = Math.max(...bars.slice(refIdx).map((b) => b.volume))
+  const ratio = peak / base
+  return { ratio, confirmed: ratio >= VOL_CONFIRM }
+}
+
+function stageOf(bars: Bar[], ma: MaPoint[], period: number, timeframe: Timeframe): StageResult | null {
+  // Lookback scales with the MA period (30 -> 5 bars, 200 -> 33 bars)
+  const lb = Math.max(3, Math.round(period / 6))
+  if (ma.length < lb + 2) return null
+
+  const off = bars.length - ma.length // ma[i] lines up with bars[i + off]
+  const last = ma.length - 1
+  const closeAt = (i: number) => bars[i + off].close
+  const thr = Math.max(MIN_SLOPE_THR, SLOPE_K * avgRangePct(bars))
+  const slopeAt = (i: number) => (ma[i].value - ma[i - lb].value) / ma[i - lb].value
+  const stateOf = (v: number): Slope => (v > thr ? 'up' : v < -thr ? 'down' : 'flat')
+
+  const slope = slopeAt(last)
+  const s = stateOf(slope)
+  const above = closeAt(last) > ma[last].value
+  const priceVsMa = closeAt(last) / ma[last].value - 1
+
+  // Context: what was the MA doing over the `period` bars before the current lookback window?
+  let ups = 0
+  let downs = 0
+  let cnt = 0
+  for (let i = Math.max(lb, last - period); i <= last - lb; i++) {
+    const st = stateOf(slopeAt(i))
+    cnt++
+    if (st === 'up') ups++
+    else if (st === 'down') downs++
+  }
+  const priorUp = cnt > 0 && ups / cnt >= 0.5
+  const priorDown = cnt > 0 && downs / cnt >= 0.5
+
+  // Did price recently cross up through the MA? (first bar above it after the latest bar at/below it)
+  let crossIdx: number | null = null
+  if (above) {
+    for (let i = last - 1; i >= Math.max(0, last - 2 * lb); i--) {
+      if (closeAt(i) <= ma[i].value) {
+        crossIdx = i + 1
+        break
+      }
+    }
+  }
+
+  let n: StageNo
+  let label: string
+  if (above) {
+    if (s === 'up') {
+      n = 2
+      label = crossIdx !== null ? 'Stage 2 – Early advance' : 'Stage 2 – Advancing'
+    } else if (s === 'flat' && !priorUp) {
+      n = 1
+      label = 'Stage 1 – Breakout watch'
+    } else if (s === 'down' && priorDown) {
+      n = 4
+      label = 'Stage 4 – Bounce in downtrend'
+    } else {
+      n = 3
+      label = 'Stage 3 – Topping'
+    }
+  } else if (s === 'down') {
+    n = 4
+    label = 'Stage 4 – Declining'
+  } else if (s === 'up') {
+    n = 2
+    label = 'Stage 2 – Pullback'
+  } else if (priorUp) {
+    n = 3
+    label = 'Stage 3 – Topping'
+  } else {
+    n = 1
+    label = 'Stage 1 – Basing'
+  }
+
+  const volume = volumeCheck(bars, crossIdx !== null ? crossIdx + off : Math.max(0, bars.length - 2))
+
+  return {
+    n,
+    label,
+    indicative: !(timeframe === '1wk' && period === 30),
+    priceVsMa,
+    slope,
+    slopeThr: thr,
+    lookback: lb,
+    volume,
+  }
+}
+
+// ---- stage badge + tooltip ---------------------------------------------------
+function StageBadge({ stage, maLabel }: { stage: StageResult; maLabel: string }) {
+  const v = stage.volume
+  const volText = v ? `Vol ${v.ratio.toFixed(1)}×${v.confirmed ? ' ✓' : ''}` : 'Vol n/a'
+  const volCls = v?.confirmed ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-600'
+
+  return (
+    <div className="relative group">
+      <button type="button" className="flex items-center gap-2 focus:outline-none" aria-describedby="stage-help">
+        <span
+          className={`px-3 py-1 rounded-full text-sm font-medium ${STAGE_CLS[stage.n]} ${
+            stage.indicative ? 'border border-dashed border-current' : ''
+          }`}
+        >
+          {stage.label}
+          {stage.indicative ? ' · indicative' : ''}
+        </span>
+        <span className={`px-2 py-1 rounded-full text-xs font-medium ${volCls}`}>{volText}</span>
+        <span
+          aria-hidden="true"
+          className="w-5 h-5 inline-flex items-center justify-center rounded-full border border-gray-300 text-xs text-gray-500"
+        >
+          i
+        </span>
+      </button>
+
+      <div
+        id="stage-help"
+        role="tooltip"
+        className="invisible opacity-0 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 transition-opacity absolute right-0 top-full mt-2 w-[24rem] max-w-[90vw] z-30 rounded-lg border border-gray-200 bg-white p-4 text-left text-xs text-gray-700 shadow-lg space-y-3"
+      >
+        <p className="font-semibold text-gray-900 text-sm">How to read this</p>
+        <p>
+          Stan Weinstein splits every stock&apos;s cycle into four stages using a weekly chart and the 30-week moving
+          average. The badge shows where this chart sits right now.
+        </p>
+
+        <ul className="space-y-1.5">
+          <li>
+            <span className="font-semibold text-blue-800">Stage 1 – Basing:</span> price moves sideways around a flat
+            MA after a decline. Watch only. &quot;Breakout watch&quot; means price is above a flat MA that was
+            previously falling or flat: it needs a volume breakout to become Stage 2.
+          </li>
+          <li>
+            <span className="font-semibold text-green-800">Stage 2 – Advancing:</span> price above a rising MA. The only
+            stage Weinstein buys in. &quot;Early advance&quot; means price only just crossed above the MA.
+            &quot;Pullback&quot; means price dipped below a still-rising MA, so watch whether it recovers.
+          </li>
+          <li>
+            <span className="font-semibold text-amber-800">Stage 3 – Topping:</span> the MA flattens or rolls over
+            after an advance and price chops around it. Stop buying and tighten stops.
+          </li>
+          <li>
+            <span className="font-semibold text-red-800">Stage 4 – Declining:</span> price below a falling MA. Avoid
+            or exit longs. &quot;Bounce in downtrend&quot; is price rallying above a MA that is still falling.
+          </li>
+        </ul>
+
+        <div>
+          <p className="font-semibold text-gray-900">Volume chip</p>
+          <p>
+            Peak volume since the breakout (or the last 2 bars) divided by the average of the 4 bars before it. A ✓
+            means 2× or more, Weinstein&apos;s rule of thumb for a real breakout. It matters most for Stage 1 to 2
+            breakouts. &quot;n/a&quot; means the data has no volume, which is normal for indices like ^NSEI. The
+            current weekly bar may be incomplete, so volume can understate until the week closes.
+          </p>
+        </div>
+
+        <div className="rounded-md bg-gray-50 border border-gray-200 p-2 space-y-0.5">
+          <p className="font-semibold text-gray-900">Current reading</p>
+          <p>
+            Price vs {maLabel}: <span className="font-medium">{pct(stage.priceVsMa)}</span>
+          </p>
+          <p>
+            {maLabel} slope over {stage.lookback} bars: <span className="font-medium">{pct(stage.slope)}</span> (rising
+            above +{(stage.slopeThr * 100).toFixed(1)}%, falling below −{(stage.slopeThr * 100).toFixed(1)}%)
+          </p>
+          <p>
+            Volume:{' '}
+            <span className="font-medium">
+              {stage.volume ? `${stage.volume.ratio.toFixed(1)}× prior average` : 'not available'}
+            </span>
+          </p>
+        </div>
+
+        {stage.indicative && (
+          <p className="text-amber-700">
+            Dashed badge = indicative. The standard Weinstein stage uses Weekly with a 30 MA, so switch to those for the
+            textbook reading.
+          </p>
+        )}
+        <p className="text-gray-500">A rule-based aid, not a signal. Confirm against the chart and the base pattern.</p>
+      </div>
+    </div>
+  )
 }
 
 // ---- chart (Highcharts Stock) ------------------------------------------------
@@ -176,6 +407,7 @@ export default function MarketStageSection() {
   const [raw, setRaw] = useState<Record<string, QuotePoint[]>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(false)
+
   const fs = useFullscreen<HTMLElement>()
   const chartHeight = fs.isFullscreen ? Math.max(320, fs.viewportH - 260) : 460
 
@@ -215,7 +447,7 @@ export default function MarketStageSection() {
 
   const bars = useMemo(() => (raw[active] ? toBars(raw[active], timeframe) : []), [raw, active, timeframe])
   const ma = useMemo(() => sma(bars, maPeriod), [bars, maPeriod])
-  const stage = useMemo(() => stageOf(bars, ma), [bars, ma])
+  const stage = useMemo(() => stageOf(bars, ma, maPeriod, timeframe), [bars, ma, maPeriod, timeframe])
   const hasOhlc = useMemo(
     () => (raw[active] ?? []).some((p) => p.open !== undefined && p.high !== undefined && p.low !== undefined),
     [raw, active],
@@ -256,18 +488,20 @@ export default function MarketStageSection() {
     }`
 
   return (
-    <section ref={fs.ref} className={`bg-white rounded-lg shadow-md border border-gray-200 p-4 md:p-6 space-y-4 ${
-            fs.isFullscreen ? 'fixed inset-0 z-50 overflow-auto rounded-none' : ''
-        }`}
-        >
+    <section
+      ref={fs.ref}
+      className={`bg-white rounded-lg shadow-md border border-gray-200 p-4 md:p-6 space-y-4 ${
+        fs.isFullscreen ? 'fixed inset-0 z-50 overflow-auto rounded-none' : ''
+      }`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-xl font-bold text-gray-900">Market Stage Analysis</h2>
           <p className="text-gray-600 text-sm">Price vs moving average, Stan Weinstein style</p>
         </div>
         <div className="flex items-center gap-2">
-            {stage && <span className={`px-3 py-1 rounded-full text-sm font-medium ${stage.cls}`}>{stage.label}</span>}
-            <FullscreenButton isFullscreen={fs.isFullscreen} onClick={fs.toggle} />
+          {stage && <StageBadge stage={stage} maLabel={maLabel} />}
+          <FullscreenButton isFullscreen={fs.isFullscreen} onClick={fs.toggle} />
         </div>
       </div>
 
