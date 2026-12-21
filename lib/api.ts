@@ -595,28 +595,28 @@ export async function getHistoricalPriceData(
     if (data.data && Array.isArray(data.data)) {
       // Helper to normalize date to YYYY-MM-DD format
       const normalizeDate = (dateValue: any): string => {
-        if (!dateValue) return ''
-        
-        // If it's already a string in YYYY-MM-DD format
-        if (typeof dateValue === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateValue)) {
-          return dateValue
-        }
-        
-        // If it's a timestamp (number)
-        if (typeof dateValue === 'number') {
-          const date = new Date(dateValue)
-          return date.toISOString().split('T')[0]
-        }
-        
-        // Try to parse as date string
-        if (typeof dateValue === 'string') {
-          const date = new Date(dateValue)
-          if (!isNaN(date.getTime())) {
+          if (!dateValue) return ''
+
+          if (typeof dateValue === 'string') {
+            // Keep the calendar date exactly as the backend wrote it, in the exchange's own timezone:
+            // "2026-11-26T00:00:00+05:30" -> "2026-11-26". Converting to UTC would shift it back a day.
+            const m = /^(\d{4}-\d{2}-\d{2})/.exec(dateValue)
+            if (m) return m[1]
+
+            const date = new Date(dateValue)
+            if (!isNaN(date.getTime())) {
+              return date.toISOString().split('T')[0]
+            }
+            return dateValue
+          }
+
+          // If it's a timestamp (number)
+          if (typeof dateValue === 'number') {
+            const date = new Date(dateValue)
             return date.toISOString().split('T')[0]
           }
-        }
-        
-        return String(dateValue)
+
+          return String(dateValue)
       }
       
       return data.data.map((item: any) => {
