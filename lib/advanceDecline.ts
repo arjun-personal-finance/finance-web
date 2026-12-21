@@ -115,6 +115,7 @@ export interface QuotePoint {
   open?: number
   high?: number
   low?: number
+  volume?: number
 }
 
 /** One quote line aligned 1:1 with the A/D points (null => gap). */
@@ -227,6 +228,8 @@ export function normalizeQuotePoints(raw: unknown): QuotePoint[] {
     if (Number.isFinite(open)) point.open = open
     if (Number.isFinite(high)) point.high = high
     if (Number.isFinite(low)) point.low = low
+    const volume = toNum(rec.volume)
+    if (Number.isFinite(volume)) point.volume = volume
     byDate.set(date, point)
   }
   return Array.from(byDate.values()).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
