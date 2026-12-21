@@ -9,7 +9,7 @@ import type { AdPoint, Dataset, QuoteLine } from '@/lib/advanceDecline'
 import { COLORS, baseOptions, coloredAxis, makeExtremesHandler, useApplyZoom, useLatest } from './chartCommon'
 import type { ZoomRange } from './chartCommon'
 import { FullscreenButton, useFullscreen } from './fullscreen'
-import { DIV_CONFIG, findDivergences, findPeaks, formatDuration, statusAt } from './divergence'
+import { DIV_CONFIG, bullishReading, findDivergences, findPeaks, formatDuration, statusAt } from './divergence'
 import type { DivKind, DivTier } from './divergence'
 import { AD_TREND_CONFIG, adTrendAt, adTrendReading, findAdTrend } from './adTrend'
 import type { AdTrendRun, AdTrendState } from './adTrend'
@@ -24,6 +24,8 @@ interface AdLineChartProps {
   onZoomChange: (zoom: ZoomRange | null) => void
   height?: number
 }
+
+const kindLabel = (k: DivKind) => (k === 'negative' ? 'Bearish' : 'Bullish')
 
 const BAND_COLOR: Record<DivKind, Record<DivTier, string>> = {
   negative: { short: 'rgba(245,158,11,0.16)', medium: 'rgba(220,38,38,0.12)', long: 'rgba(220,38,38,0.24)' },
@@ -40,15 +42,15 @@ const MEANING: Record<DivKind, Record<DivTier, string>> = {
     long: 'Several months: a problem. Weinstein watches for the A/D line and the index breaking down from a top.',
   },
   positive: {
-    short: 'A few weeks: early. Sectors may be starting to hold up.',
-    medium: 'Building: breadth is holding up better than the index.',
-    long: 'Several months: a long-term positive. The longer it lasts, the more significant the reversal.',
+    short: 'Early: the A/D line is still making new lows while the index has already bottomed and started to rally. Typical as a major bottom forms.',
+    medium: 'Building: breadth keeps making lows while the index holds up. Buyers are still favouring quality stocks over speculative ones.',
+    long: 'Several months of A/D lows the index would not confirm. Look for the A/D trend to turn teal or green (it stops making lower lows) as confirmation.',
   },
 }
 
 const TREND_LINE_COLOR: Record<AdTrendState, string> = {
   improving: '#16a34a', // green
-  holding: '#0891b2', // teal
+  holding: '#0d9488', // teal
   lowerLows: '#dc2626', // red
 }
 const TREND_CHIP_CLS: Record<AdTrendState | 'neutral', string> = {
@@ -114,6 +116,7 @@ export default function AdLineChart({ points, maPeriods, quotes, indexed, datase
 
   // ---- divergence analysis (index = the primary quote) ----------------------
   const primary = quotes[0] ?? null
+  const indexName = quotes[0]?.label ?? 'the index'
   const analysis = useMemo(() => {
     if (!primary || primary.values.length !== points.length) return null
     return {
@@ -141,6 +144,8 @@ export default function AdLineChart({ points, maPeriods, quotes, indexed, datase
     return ans
   }, [zoom, xs])
   const status = analysis ? statusAt(analysis.runs, xs, rightIdx, dataset) : null
+  const bullReading =
+    status && status.run.kind === 'positive' && primary ? bullishReading(adVals, primary.values, rightIdx, dataset) : null
   const trend = adTrendAt(trendRuns, xs, rightIdx, dataset)
   const trendReading = adTrendReading(adVals, rightIdx, dataset)
 
@@ -226,7 +231,7 @@ export default function AdLineChart({ points, maPeriods, quotes, indexed, datase
   const peaks = analysis?.peaks
   const peakText =
     showDiv && enoughDiv && peaks && Math.abs(peaks.months) >= 1
-      ? `A/D line peaked ${Math.abs(peaks.months).toFixed(1)} months ${peaks.months > 0 ? 'before' : 'after'} ${quotes[0]?.label ?? 'the index'} (${formatUtcMs(peaks.adX)} vs ${formatUtcMs(peaks.pxX)}). Historically, breadth tops 5 to 10 months before the index.`
+      ? `A/D line peaked ${Math.abs(peaks.months).toFixed(1)} months ${peaks.months > 0 ? 'before' : 'after'} ${indexName} (${formatUtcMs(peaks.adX)} vs ${formatUtcMs(peaks.pxX)}). Historically, breadth tops 5 to 10 months before the index.`
       : null
 
   const trendLabel =
@@ -309,41 +314,55 @@ export default function AdLineChart({ points, maPeriods, quotes, indexed, datase
           {showDiv && primary && enoughDiv && analysis && (
             <InfoChip
               chipCls={status ? CHIP_CLS[status.run.kind][status.tier] : 'bg-gray-100 text-gray-700'}
-              label={
-                status
-                  ? `${status.run.kind === 'negative' ? 'Negative' : 'Positive'} divergence · ${formatDuration(status.days)}`
-                  : 'In gear · no divergence'
-              }
+              label={status ? `${kindLabel(status.run.kind)} divergence · ${formatDuration(status.days)}` : 'In gear · no divergence'}
             >
               <p className="font-semibold text-gray-900 text-sm">How to read this</p>
               <p>
-                When the A/D line and the index rise together, breadth confirms the move. The badge shows the state at the
-                right edge of the visible chart. Shaded bands mark past divergences.
+                When the A/D line and the index move together, breadth confirms the move. The badge shows the state at the
+                right edge of the visible chart. Shaded bands mark past divergences (Weinstein calls them negative and positive
+                divergences).
               </p>
               <ul className="space-y-1.5">
                 <li>
-                  <span className="font-semibold text-red-800">Negative divergence:</span> {quotes[0]?.label ?? 'the index'} is
-                  within {(divCfg.nearPct * 100).toFixed(0)}% of its {divCfg.lookback}-bar high while the A/D line is at least{' '}
+                  <span className="font-semibold text-red-800">Bearish divergence (red or amber):</span> {indexName} is within{' '}
+                  {(divCfg.nearPct * 100).toFixed(0)}% of its {divCfg.lookback}-bar high while the A/D line is at least{' '}
                   {(divCfg.minGap * 100).toFixed(0)}% of its own range below its high. Money is leaving the secondary stocks
                   while the blue chips hold up.
                 </li>
                 <li>
-                  <span className="font-semibold text-green-800">Positive divergence:</span> the index is near its{' '}
-                  {divCfg.lookback}-bar low while the A/D line holds at least {(divCfg.minGap * 100).toFixed(0)}% of its range
-                  above its own low. Some sectors are stabilising while the index is still weak.
+                  <span className="font-semibold text-green-800">Bullish divergence (green):</span> the A/D line makes a fresh{' '}
+                  {divCfg.lookback}-bar low that {indexName} does not confirm. The index had already bottomed at least{' '}
+                  {divCfg.minLag} {unitWord} earlier (after falling {(divCfg.minDrop * 100).toFixed(0)}%+) and is at least{' '}
+                  {(divCfg.idxBounce * 100).toFixed(0)}% above that low. The band then runs for {divCfg.hold} {unitWord}, and
+                  is cancelled if the index undercuts its low. Buyers return to quality issues first and shun the speculative
+                  ones, which is typical as a major bottom forms (the 1932 to 33 example).
                 </li>
               </ul>
               <p>
-                <span className="font-semibold">Duration matters.</span> Amber or light means weeks (a correction in a bull
-                market). Darker means months, and the longer it lasts the more significant the eventual reversal.
+                <span className="font-semibold">Duration matters.</span> Amber or light means weeks. Darker means months, and the
+                longer it lasts the more significant the eventual reversal.
               </p>
               {status && (
-                <div className="rounded-md bg-gray-50 border border-gray-200 p-2">
+                <div className="rounded-md bg-gray-50 border border-gray-200 p-2 space-y-0.5">
                   <p className="font-semibold text-gray-900">Current reading</p>
                   <p>
-                    {status.run.kind === 'negative' ? 'Negative' : 'Positive'} divergence for about {formatDuration(status.days)}.{' '}
+                    {kindLabel(status.run.kind)} divergence for about {formatDuration(status.days)}.{' '}
                     {MEANING[status.run.kind][status.tier]}
                   </p>
+                  {bullReading && (
+                    <>
+                      <p>
+                        {indexName} low: <span className="font-medium">{formatUtcMs(xs[bullReading.pxLowIdx])}</span> · A/D low:{' '}
+                        <span className="font-medium">{formatUtcMs(xs[bullReading.adLowIdx])}</span> ({bullReading.lag}{' '}
+                        {unitWord} later)
+                      </p>
+                      <p>
+                        At that A/D low the index was <span className="font-medium">{(bullReading.bounce * 100).toFixed(1)}%</span>{' '}
+                        above its own low, after a <span className="font-medium">{(bullReading.decline * 100).toFixed(0)}%</span>{' '}
+                        decline.
+                      </p>
+                    </>
+                  )}
                 </div>
               )}
               <p className="text-gray-500">
