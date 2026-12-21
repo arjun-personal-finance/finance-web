@@ -1,6 +1,7 @@
 'use client'
 
 import { useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import Highcharts from 'highcharts/highstock'
 import HighchartsReact from 'highcharts-react-official'
 import { formatUtcMs, isoToUtcMs } from '@/lib/advanceDecline'
@@ -10,6 +11,8 @@ import type { ZoomRange } from './chartCommon'
 import { FullscreenButton, useFullscreen } from './fullscreen'
 import { DIV_CONFIG, findDivergences, findPeaks, formatDuration, statusAt } from './divergence'
 import type { DivKind, DivTier } from './divergence'
+import { AD_TREND_CONFIG, adTrendAt, adTrendReading, findAdTrend } from './adTrend'
+import type { AdTrendRun, AdTrendState } from './adTrend'
 
 interface AdLineChartProps {
   points: AdPoint[]
@@ -43,30 +46,86 @@ const MEANING: Record<DivKind, Record<DivTier, string>> = {
   },
 }
 
+const TREND_LINE_COLOR: Record<AdTrendState, string> = {
+  improving: '#16a34a', // green
+  holding: '#0891b2', // teal
+  lowerLows: '#dc2626', // red
+}
+const TREND_CHIP_CLS: Record<AdTrendState | 'neutral', string> = {
+  improving: 'bg-green-100 text-green-800',
+  holding: 'bg-teal-100 text-teal-800',
+  lowerLows: 'bg-red-100 text-red-800',
+  neutral: 'bg-gray-100 text-gray-700',
+}
+
+const pct0 = (x: number) => `${x >= 0 ? '+' : ''}${(x * 100).toFixed(0)}%`
+
+/** Colour the A/D line by trend state (everything else keeps the normal colour). */
+function trendZones(runs: AdTrendRun[]): Highcharts.SeriesZonesOptionsObject[] {
+  const zones: Highcharts.SeriesZonesOptionsObject[] = []
+  for (const r of runs) {
+    zones.push({ value: r.from, color: COLORS.ad })
+    zones.push({ value: r.to, color: TREND_LINE_COLOR[r.state] })
+  }
+  zones.push({ color: COLORS.ad })
+  return zones
+}
+
+/** A coloured status chip with a hover/focus tooltip. */
+function InfoChip({ chipCls, label, children }: { chipCls: string; label: string; children: ReactNode }) {
+  return (
+    <div className="relative group">
+      <button type="button" className="flex items-center gap-1.5 focus:outline-none">
+        <span className={`px-3 py-1 rounded-full text-xs font-medium ${chipCls}`}>{label}</span>
+        <span
+          aria-hidden="true"
+          className="w-5 h-5 inline-flex items-center justify-center rounded-full border border-gray-300 text-xs text-gray-500"
+        >
+          i
+        </span>
+      </button>
+      <div
+        role="tooltip"
+        className="invisible opacity-0 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 transition-opacity absolute right-0 top-full mt-2 w-[24rem] max-w-[90vw] z-30 rounded-lg border border-gray-200 bg-white p-4 text-left text-xs text-gray-700 shadow-lg space-y-3"
+      >
+        {children}
+      </div>
+    </div>
+  )
+}
+
 /** Cumulative A/D line (left axis) vs quote(s) (right axis). Owns the range slider that drives all charts. */
 export default function AdLineChart({ points, maPeriods, quotes, indexed, dataset, zoom, onZoomChange, height = 420 }: AdLineChartProps) {
   const chartRef = useRef<HighchartsReact.RefObject>(null)
   const onZoomRef = useLatest(onZoomChange)
   const xs = useMemo(() => points.map((p) => isoToUtcMs(p.date)), [points])
+  const adVals = useMemo(() => points.map((p) => p.cum_ad), [points])
   const [showDiv, setShowDiv] = useState(true)
+  const [showTrend, setShowTrend] = useState(true)
 
   const fs = useFullscreen<HTMLDivElement>()
   const chartHeight = fs.isFullscreen ? Math.max(360, fs.viewportH - 90) : height
 
+  const unitWord = dataset === 'monthly' ? 'months' : 'trading days'
+  const divCfg = DIV_CONFIG[dataset]
+  const trendCfg = AD_TREND_CONFIG[dataset]
+  const enoughDiv = points.length > divCfg.lookback
+  const enoughTrend = points.length > trendCfg.lookback
+
   // ---- divergence analysis (index = the primary quote) ----------------------
   const primary = quotes[0] ?? null
-  const lookback = DIV_CONFIG[dataset].lookback
-  const enoughHistory = points.length > lookback
   const analysis = useMemo(() => {
     if (!primary || primary.values.length !== points.length) return null
-    const ad = points.map((p) => p.cum_ad)
     return {
-      runs: findDivergences(xs, ad, primary.values, dataset),
-      peaks: findPeaks(xs, ad, primary.values),
+      runs: findDivergences(xs, adVals, primary.values, dataset),
+      peaks: findPeaks(xs, adVals, primary.values),
     }
-  }, [points, xs, primary, dataset])
+  }, [points, xs, adVals, primary, dataset])
 
-  // Right edge of the visible range -> bar index (so the badge follows what you are looking at)
+  // ---- A/D trend (A/D line only) -----------------------------------------------
+  const trendRuns = useMemo(() => findAdTrend(xs, adVals, dataset), [xs, adVals, dataset])
+
+  // Right edge of the visible range -> bar index (so the badges follow what you are looking at)
   const rightIdx = useMemo(() => {
     if (zoom === null) return xs.length - 1
     let lo = 0
@@ -82,10 +141,13 @@ export default function AdLineChart({ points, maPeriods, quotes, indexed, datase
     return ans
   }, [zoom, xs])
   const status = analysis ? statusAt(analysis.runs, xs, rightIdx, dataset) : null
+  const trend = adTrendAt(trendRuns, xs, rightIdx, dataset)
+  const trendReading = adTrendReading(adVals, rightIdx, dataset)
 
   const options = useMemo<Highcharts.Options>(() => {
     const adName = dataset === 'monthly' ? 'AD Line (monthly avg)' : 'AD Line'
     const rightTitle = indexed ? 'Indexed (start = 100)' : (quotes[0]?.label ?? '')
+    const zones = showTrend && enoughTrend && trendRuns.length > 0 ? trendZones(trendRuns) : null
     const series: Highcharts.SeriesOptionsType[] = [
       {
         type: 'line',
@@ -94,6 +156,7 @@ export default function AdLineChart({ points, maPeriods, quotes, indexed, datase
         yAxis: 0,
         color: COLORS.ad,
         lineWidth: 1.2,
+        ...(zones ? { zoneAxis: 'x', zones } : {}),
         custom: { format: 'compact' },
       },
       ...maPeriods.map((period, k): Highcharts.SeriesOptionsType => ({
@@ -128,7 +191,7 @@ export default function AdLineChart({ points, maPeriods, quotes, indexed, datase
 
     // Divergence bands + peak markers live on the x axis (they don't depend on zoom, so panning never rebuilds them)
     const xBase = (Array.isArray(base.xAxis) ? base.xAxis[0] : base.xAxis) ?? {}
-    const active = showDiv && enoughHistory && analysis
+    const active = showDiv && enoughDiv && analysis
     const plotBands: Highcharts.XAxisPlotBandsOptions[] = active
       ? analysis.runs.map((r) => ({ from: r.from, to: r.to, color: BAND_COLOR[r.kind][r.tier], zIndex: 0 }))
       : []
@@ -155,16 +218,28 @@ export default function AdLineChart({ points, maPeriods, quotes, indexed, datase
         : []
 
     return { ...base, xAxis: { ...xBase, plotBands, plotLines }, yAxis, series }
-  }, [points, maPeriods, quotes, indexed, dataset, chartHeight, xs, onZoomRef, showDiv, enoughHistory, analysis])
+  }, [points, maPeriods, quotes, indexed, dataset, chartHeight, xs, onZoomRef, showDiv, enoughDiv, analysis, showTrend, enoughTrend, trendRuns])
 
   useApplyZoom(chartRef, zoom, points)
 
   // ---- header pieces ----------------------------------------------------------
   const peaks = analysis?.peaks
   const peakText =
-    showDiv && enoughHistory && peaks && Math.abs(peaks.months) >= 1
+    showDiv && enoughDiv && peaks && Math.abs(peaks.months) >= 1
       ? `A/D line peaked ${Math.abs(peaks.months).toFixed(1)} months ${peaks.months > 0 ? 'before' : 'after'} ${quotes[0]?.label ?? 'the index'} (${formatUtcMs(peaks.adX)} vs ${formatUtcMs(peaks.pxX)}). Historically, breadth tops 5 to 10 months before the index.`
       : null
+
+  const trendLabel =
+    trend.state === 'improving'
+      ? `A/D improving · ${formatDuration(trend.days)}`
+      : trend.state === 'holding'
+        ? `A/D pullback holding · ${formatDuration(trend.days)}`
+        : trend.state === 'lowerLows'
+          ? `A/D making lower lows · ${formatDuration(trend.days)}`
+          : 'A/D trend · neutral'
+
+  const needsHistory = (showDiv && !!primary && !enoughDiv) || (showTrend && !enoughTrend)
+  const deadPct = (trendCfg.dead * 100).toFixed(0)
 
   return (
     <div
@@ -176,67 +251,111 @@ export default function AdLineChart({ points, maPeriods, quotes, indexed, datase
       <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
         <h3 className="text-sm font-semibold text-gray-900">NSE Advance Decline Line Chart (AD Line Chart)</h3>
         <div className="flex flex-wrap items-center gap-2">
-          {showDiv && primary && enoughHistory && analysis && (
-            <div className="relative group">
-              <button type="button" className="flex items-center gap-1.5 focus:outline-none" aria-describedby="div-help">
-                <span
-                  className={`px-3 py-1 rounded-full text-xs font-medium ${
-                    status ? CHIP_CLS[status.run.kind][status.tier] : 'bg-gray-100 text-gray-700'
-                  }`}
-                >
-                  {status
-                    ? `${status.run.kind === 'negative' ? 'Negative' : 'Positive'} divergence · ${formatDuration(status.days)}`
-                    : 'In gear · no divergence'}
-                </span>
-                <span
-                  aria-hidden="true"
-                  className="w-5 h-5 inline-flex items-center justify-center rounded-full border border-gray-300 text-xs text-gray-500"
-                >
-                  i
-                </span>
-              </button>
-              <div
-                id="div-help"
-                role="tooltip"
-                className="invisible opacity-0 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 transition-opacity absolute right-0 top-full mt-2 w-[24rem] max-w-[90vw] z-30 rounded-lg border border-gray-200 bg-white p-4 text-left text-xs text-gray-700 shadow-lg space-y-3"
-              >
-                <p className="font-semibold text-gray-900 text-sm">How to read this</p>
-                <p>
-                  When the A/D line and the index rise together, breadth confirms the move. The badge shows the state at the
-                  right edge of the visible chart. Shaded bands mark past divergences.
-                </p>
-                <ul className="space-y-1.5">
-                  <li>
-                    <span className="font-semibold text-red-800">Negative divergence:</span> {quotes[0]?.label ?? 'the index'} is
-                    within {(DIV_CONFIG[dataset].nearPct * 100).toFixed(0)}% of its {lookback}-bar high while the A/D line is at
-                    least {(DIV_CONFIG[dataset].minGap * 100).toFixed(0)}% of its own range below its high. Money is leaving the
-                    secondary stocks while the blue chips hold up.
-                  </li>
-                  <li>
-                    <span className="font-semibold text-green-800">Positive divergence:</span> the index is near its{' '}
-                    {lookback}-bar low while the A/D line holds at least {(DIV_CONFIG[dataset].minGap * 100).toFixed(0)}% of
-                    its range above its own low. Some sectors are stabilising while the index is still weak.
-                  </li>
-                </ul>
-                <p>
-                  <span className="font-semibold">Duration matters.</span> Amber or light means weeks (a correction in a bull
-                  market). Darker means months, and the longer it lasts the more significant the eventual reversal.
-                </p>
-                {status && (
-                  <div className="rounded-md bg-gray-50 border border-gray-200 p-2">
-                    <p className="font-semibold text-gray-900">Current reading</p>
-                    <p>
-                      {status.run.kind === 'negative' ? 'Negative' : 'Positive'} divergence for about {formatDuration(status.days)}
-                      . {MEANING[status.run.kind][status.tier]}
-                    </p>
-                  </div>
-                )}
-                <p className="text-gray-500">
-                  Needs history: use a timeframe of 3Y or longer so the {lookback}-bar lookback has data. A rule-based aid, not a signal.
-                </p>
-              </div>
-            </div>
+          {showTrend && enoughTrend && (
+            <InfoChip chipCls={TREND_CHIP_CLS[trend.state]} label={trendLabel}>
+              <p className="font-semibold text-gray-900 text-sm">A/D trend: is breadth improving?</p>
+              <p>
+                This looks only at the A/D line, not the index. It finds the line&apos;s lowest point over the last{' '}
+                {trendCfg.lookback} {unitWord}, then checks how old that low is, how far the line has recovered from it, and
+                which way the line is moving.
+              </p>
+              <ul className="space-y-1.5">
+                <li>
+                  <span className="font-semibold text-red-800">Making lower lows (red):</span> a new {trendCfg.lookback}-bar low
+                  was set within the last {trendCfg.freshLow} {unitWord}. Breadth is still deteriorating.
+                </li>
+                <li>
+                  <span className="font-semibold text-green-800">Improving (green):</span> the low is at least {trendCfg.minAge}{' '}
+                  {unitWord} old (no lower low since), the line has recovered at least {(trendCfg.bounce * 100).toFixed(0)}% of
+                  its range from it, and the line is rising (up more than {deadPct}% of its range over the last{' '}
+                  {trendCfg.slopeLen} bars).
+                </li>
+                <li>
+                  <span className="font-semibold text-teal-800">Pullback holding (teal):</span> same structure, but the line
+                  is falling (down more than {deadPct}% over the last {trendCfg.slopeLen} bars). The higher low is intact. A
+                  break below the low turns it red.
+                </li>
+                <li>
+                  <span className="font-semibold text-gray-800">Neutral (orange):</span> no meaningful recovery from the low
+                  yet.
+                </li>
+              </ul>
+              <p>Moves within ±{deadPct}% keep the previous green or teal state, so small wiggles don&apos;t flip the colour.</p>
+              {trendReading && (
+                <div className="rounded-md bg-gray-50 border border-gray-200 p-2 space-y-0.5">
+                  <p className="font-semibold text-gray-900">Current reading</p>
+                  <p>
+                    Lowest point of the last {trendCfg.lookback} bars:{' '}
+                    <span className="font-medium">{xs[trendReading.lowIdx] ? formatUtcMs(xs[trendReading.lowIdx]) : '-'}</span> (
+                    {trendReading.age} {unitWord} ago)
+                  </p>
+                  <p>
+                    Recovered from that low: <span className="font-medium">{(trendReading.bounce * 100).toFixed(0)}%</span> of
+                    its range (needs {(trendCfg.bounce * 100).toFixed(0)}%+)
+                  </p>
+                  <p>
+                    Change over the last {trendCfg.slopeLen} bars:{' '}
+                    <span className="font-medium">{pct0(trendReading.change)}</span> of its range (rising above +{deadPct}%,
+                    falling below −{deadPct}%)
+                  </p>
+                </div>
+              )}
+              <p className="text-gray-500">
+                On the chart, the A/D line is green while improving, teal while pulling back with the low intact, and red while
+                making lower lows. A rule-based aid, not a signal.
+              </p>
+            </InfoChip>
           )}
+          {showDiv && primary && enoughDiv && analysis && (
+            <InfoChip
+              chipCls={status ? CHIP_CLS[status.run.kind][status.tier] : 'bg-gray-100 text-gray-700'}
+              label={
+                status
+                  ? `${status.run.kind === 'negative' ? 'Negative' : 'Positive'} divergence · ${formatDuration(status.days)}`
+                  : 'In gear · no divergence'
+              }
+            >
+              <p className="font-semibold text-gray-900 text-sm">How to read this</p>
+              <p>
+                When the A/D line and the index rise together, breadth confirms the move. The badge shows the state at the
+                right edge of the visible chart. Shaded bands mark past divergences.
+              </p>
+              <ul className="space-y-1.5">
+                <li>
+                  <span className="font-semibold text-red-800">Negative divergence:</span> {quotes[0]?.label ?? 'the index'} is
+                  within {(divCfg.nearPct * 100).toFixed(0)}% of its {divCfg.lookback}-bar high while the A/D line is at least{' '}
+                  {(divCfg.minGap * 100).toFixed(0)}% of its own range below its high. Money is leaving the secondary stocks
+                  while the blue chips hold up.
+                </li>
+                <li>
+                  <span className="font-semibold text-green-800">Positive divergence:</span> the index is near its{' '}
+                  {divCfg.lookback}-bar low while the A/D line holds at least {(divCfg.minGap * 100).toFixed(0)}% of its range
+                  above its own low. Some sectors are stabilising while the index is still weak.
+                </li>
+              </ul>
+              <p>
+                <span className="font-semibold">Duration matters.</span> Amber or light means weeks (a correction in a bull
+                market). Darker means months, and the longer it lasts the more significant the eventual reversal.
+              </p>
+              {status && (
+                <div className="rounded-md bg-gray-50 border border-gray-200 p-2">
+                  <p className="font-semibold text-gray-900">Current reading</p>
+                  <p>
+                    {status.run.kind === 'negative' ? 'Negative' : 'Positive'} divergence for about {formatDuration(status.days)}.{' '}
+                    {MEANING[status.run.kind][status.tier]}
+                  </p>
+                </div>
+              )}
+              <p className="text-gray-500">
+                Needs history: use a timeframe of 3Y or longer so the {divCfg.lookback}-bar lookback has data. A rule-based aid,
+                not a signal.
+              </p>
+            </InfoChip>
+          )}
+          <label className="flex items-center gap-1.5 text-xs text-gray-600 cursor-pointer">
+            <input type="checkbox" checked={showTrend} onChange={(e) => setShowTrend(e.target.checked)} className="rounded border-gray-300" />
+            A/D trend
+          </label>
           <label className="flex items-center gap-1.5 text-xs text-gray-600 cursor-pointer">
             <input type="checkbox" checked={showDiv} onChange={(e) => setShowDiv(e.target.checked)} className="rounded border-gray-300" />
             Divergence
@@ -253,9 +372,9 @@ export default function AdLineChart({ points, maPeriods, quotes, indexed, datase
           <FullscreenButton isFullscreen={fs.isFullscreen} onClick={fs.toggle} />
         </div>
       </div>
-      {showDiv && primary && !enoughHistory && (
+      {needsHistory && (
         <p className="text-xs text-amber-700 mb-2">
-          Divergence needs more history than the current timeframe provides. Switch to a longer timeframe (3Y or more).
+          These signals need more history than the current timeframe provides. Switch to a longer timeframe (3Y or more).
         </p>
       )}
       {peakText && <p className="text-xs text-gray-500 mb-2">{peakText}</p>}

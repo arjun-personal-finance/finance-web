@@ -123,23 +123,35 @@ export function statusAt(runs: DivRun[], xs: number[], idx: number, dataset: Dat
   return null
 }
 
-/** Highest point of the A/D line and of the index over the loaded window, and how far apart they are. */
-export function findPeaks(xs: number[], ad: number[], px: (number | null)[]): { adX: number; pxX: number; months: number } | null {
-  let adBest = -Infinity
-  let adX = NaN
-  let pxBest = -Infinity
-  let pxX = NaN
-  for (let i = 0; i < xs.length; i++) {
-    if (Number.isFinite(ad[i]) && ad[i] > adBest) {
-      adBest = ad[i]
-      adX = xs[i]
+/** Highest point of the A/D line and of the index over the last `windowDays`, and how far apart they are. */
+export function findPeaks(
+    xs: number[],
+    ad: number[],
+    px: (number | null)[],
+    windowDays = 548, // ~18 months
+    ): { adX: number; pxX: number; months: number } | null {
+    if (xs.length === 0) return null
+    const startX = xs[xs.length - 1] - windowDays * DAY_MS
+    let startIdx = 0
+    while (startIdx < xs.length && xs[startIdx] < startX) startIdx++
+    if (startIdx >= xs.length - 1) return null
+
+    let adBest = -Infinity
+    let adIdx = -1
+    let pxBest = -Infinity
+    let pxIdx = -1
+    for (let i = startIdx; i < xs.length; i++) {
+        if (Number.isFinite(ad[i]) && ad[i] > adBest) {
+        adBest = ad[i]
+        adIdx = i
+        }
+        const q = px[i]
+        if (q !== null && Number.isFinite(q) && q > pxBest) {
+        pxBest = q
+        pxIdx = i
+        }
     }
-    const q = px[i]
-    if (q !== null && Number.isFinite(q) && q > pxBest) {
-      pxBest = q
-      pxX = xs[i]
-    }
-  }
-  if (!Number.isFinite(adX) || !Number.isFinite(pxX)) return null
-  return { adX, pxX, months: (pxX - adX) / (DAY_MS * 30.44) } // positive: A/D peaked first
+    // A "peak" on the first bar of the window is just the window edge (the line drifted down from there)
+    if (adIdx < 0 || pxIdx < 0 || adIdx === startIdx || pxIdx === startIdx) return null
+    return { adX: xs[adIdx], pxX: xs[pxIdx], months: (xs[pxIdx] - xs[adIdx]) / (DAY_MS * 30.44) }
 }
