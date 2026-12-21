@@ -43,6 +43,12 @@ const STAGE_CLS: Record<StageNo, string> = {
   3: 'bg-amber-100 text-amber-800',
   4: 'bg-red-100 text-red-800',
 }
+const STAGE_HEX: Record<StageNo, string> = {
+  1: '#1d4ed8',
+  2: '#15803d',
+  3: '#b45309',
+  4: '#b91c1c',
+}
 
 // ---- helpers ---------------------------------------------------------------
 const todayIso = () => new Date().toISOString().slice(0, 10)
@@ -52,6 +58,7 @@ const yearsAgoIso = (n: number) => {
   return d.toISOString().slice(0, 10)
 }
 const pct = (x: number) => `${x >= 0 ? '+' : ''}${(x * 100).toFixed(1)}%`
+const fmtPrice = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 2 })
 
 function bucketKey(date: string, tf: Timeframe): string {
   if (tf === '1d') return date
@@ -95,10 +102,9 @@ function sma(bars: Bar[], period: number): MaPoint[] {
 }
 
 // ---- stage engine ------------------------------------------------------------
-interface StageResult {
+interface StageCore {
   n: StageNo
   label: string
-  indicative: boolean // true unless Weekly + 30 MA (the standard Weinstein setup)
   priceVsMa: number // fraction, e.g. 0.032 = 3.2% above the MA
   slope: number // MA change over `lookback` bars, as a fraction
   slopeThr: number // +/- threshold used for rising/falling
@@ -106,9 +112,13 @@ interface StageResult {
   volume: { ratio: number; confirmed: boolean } | null
 }
 
-/** Typical bar range as a fraction of price. Falls back to close-to-close moves when the data has no real highs/lows. */
-function avgRangePct(bars: Bar[], n = 26): number {
-  const recent = bars.slice(-n)
+interface StageResult extends StageCore {
+  indicative: boolean // true unless Weekly + 30 MA (the standard Weinstein setup)
+}
+
+/** Typical bar range as a fraction of price over the 26 bars ending at endIdx. Falls back to close-to-close moves when there are no real highs/lows. */
+function avgRangePct(bars: Bar[], endIdx: number, n = 26): number {
+  const recent = bars.slice(Math.max(0, endIdx + 1 - n), endIdx + 1)
   let sum = 0
   let cnt = 0
   for (const b of recent) {
@@ -130,26 +140,29 @@ function avgRangePct(bars: Bar[], n = 26): number {
   return c2 ? s2 / c2 : 0.01
 }
 
-/** Peak volume since the reference bar vs the average of the 4 bars before it. null when volume is missing (e.g. indices). */
-function volumeCheck(bars: Bar[], refIdx: number): { ratio: number; confirmed: boolean } | null {
+/** Peak volume from the reference bar to endIdx vs the average of the 4 bars before the reference. null when volume is missing. */
+function volumeCheck(bars: Bar[], refIdx: number, endIdx: number): { ratio: number; confirmed: boolean } | null {
   const baseBars = bars.slice(Math.max(0, refIdx - VOL_BASE_BARS), refIdx)
   if (baseBars.length < 2) return null
   const base = baseBars.reduce((s, b) => s + b.volume, 0) / baseBars.length
   if (!(base > 0)) return null
-  const peak = Math.max(...bars.slice(refIdx).map((b) => b.volume))
+  const window = bars.slice(refIdx, endIdx + 1)
+  if (window.length === 0) return null
+  const peak = Math.max(...window.map((b) => b.volume))
   const ratio = peak / base
   return { ratio, confirmed: ratio >= VOL_CONFIRM }
 }
 
-function stageOf(bars: Bar[], ma: MaPoint[], period: number, timeframe: Timeframe): StageResult | null {
+/** Stage as of MA index `last`, using only bars up to that point (no hindsight). */
+function stageAt(bars: Bar[], ma: MaPoint[], period: number, last: number): StageCore | null {
   // Lookback scales with the MA period (30 -> 5 bars, 200 -> 33 bars)
   const lb = Math.max(3, Math.round(period / 6))
-  if (ma.length < lb + 2) return null
+  if (last < lb + 1) return null
 
   const off = bars.length - ma.length // ma[i] lines up with bars[i + off]
-  const last = ma.length - 1
+  const end = last + off
   const closeAt = (i: number) => bars[i + off].close
-  const thr = Math.max(MIN_SLOPE_THR, SLOPE_K * avgRangePct(bars))
+  const thr = Math.max(MIN_SLOPE_THR, SLOPE_K * avgRangePct(bars, end))
   const slopeAt = (i: number) => (ma[i].value - ma[i - lb].value) / ma[i - lb].value
   const stateOf = (v: number): Slope => (v > thr ? 'up' : v < -thr ? 'down' : 'flat')
 
@@ -212,18 +225,17 @@ function stageOf(bars: Bar[], ma: MaPoint[], period: number, timeframe: Timefram
     label = 'Stage 1 – Basing'
   }
 
-  const volume = volumeCheck(bars, crossIdx !== null ? crossIdx + off : Math.max(0, bars.length - 2))
+  const volume = volumeCheck(bars, crossIdx !== null ? crossIdx + off : Math.max(0, end - 1), end)
 
-  return {
-    n,
-    label,
-    indicative: !(timeframe === '1wk' && period === 30),
-    priceVsMa,
-    slope,
-    slopeThr: thr,
-    lookback: lb,
-    volume,
-  }
+  return { n, label, priceVsMa, slope, slopeThr: thr, lookback: lb, volume }
+}
+
+/** Latest-bar stage for the badge. */
+function stageOf(bars: Bar[], ma: MaPoint[], period: number, timeframe: Timeframe): StageResult | null {
+  if (ma.length === 0) return null
+  const core = stageAt(bars, ma, period, ma.length - 1)
+  if (!core) return null
+  return { ...core, indicative: !(timeframe === '1wk' && period === 30) }
 }
 
 // ---- stage badge + tooltip ---------------------------------------------------
@@ -260,7 +272,8 @@ function StageBadge({ stage, maLabel }: { stage: StageResult; maLabel: string })
         <p className="font-semibold text-gray-900 text-sm">How to read this</p>
         <p>
           Stan Weinstein splits every stock&apos;s cycle into four stages using a weekly chart and the 30-week moving
-          average. The badge shows where this chart sits right now.
+          average. The badge shows where this chart sits right now. Hover any bar on the chart to see the stage at that
+          point in time.
         </p>
 
         <ul className="space-y-1.5">
@@ -289,8 +302,8 @@ function StageBadge({ stage, maLabel }: { stage: StageResult; maLabel: string })
           <p>
             Peak volume since the breakout (or the last 2 bars) divided by the average of the 4 bars before it. A ✓
             means 2× or more, Weinstein&apos;s rule of thumb for a real breakout. It matters most for Stage 1 to 2
-            breakouts. &quot;n/a&quot; means the data has no volume, which is normal for indices like ^NSEI. The
-            current weekly bar may be incomplete, so volume can understate until the week closes.
+            breakouts. &quot;n/a&quot; means the data has no volume. The current weekly bar may be incomplete, so
+            volume can understate until the week closes.
           </p>
         </div>
 
@@ -324,12 +337,26 @@ function StageBadge({ stage, maLabel }: { stage: StageResult; maLabel: string })
 }
 
 // ---- chart (Highcharts Stock) ------------------------------------------------
+interface TipPoint {
+  color?: string
+  y?: number
+  series: { name: string }
+  point: { open?: number; high?: number; low?: number; close?: number }
+}
+interface TipCtx {
+  x: number | string
+  points?: TipPoint[]
+}
+
 function PriceChart({
   symbol,
   bars,
   ma,
   type,
   maLabel,
+  timeframe,
+  stages,
+  indicative,
   height = 460,
 }: {
   symbol: string
@@ -337,6 +364,9 @@ function PriceChart({
   ma: MaPoint[]
   type: ChartType
   maLabel: string
+  timeframe: Timeframe
+  stages: Map<number, StageCore>
+  indicative: boolean
   height?: number
 }) {
   const options = useMemo<Highcharts.Options>(() => {
@@ -384,11 +414,53 @@ function PriceChart({
       navigator: { enabled: true },
       xAxis: { type: 'datetime' },
       yAxis: [{ opposite: true, labels: { align: 'left' }, title: { text: undefined } }],
-      tooltip: { shared: true, split: false, xDateFormat: '%e %b %Y' },
+      // Bars are already resampled to the chosen timeframe, so don't let Highstock regroup them
+      // (it would change the candles/MA and break the per-bar stage lookup).
+      plotOptions: { series: { dataGrouping: { enabled: false } } },
+      tooltip: {
+        shared: true,
+        split: false,
+        formatter: function () {
+          const ctx = this as unknown as TipCtx
+          const x = Number(ctx.x)
+          const header =
+            timeframe === '1wk'
+              ? `Week of ${Highcharts.dateFormat('%e %b %Y', x)}`
+              : timeframe === '1mo'
+                ? Highcharts.dateFormat('%b %Y', x)
+                : Highcharts.dateFormat('%e %b %Y', x)
+
+          const lines: string[] = [`<b>${header}</b>`]
+          for (const p of ctx.points ?? []) {
+            const dot = `<span style="color:${p.color ?? '#6b7280'}">●</span>`
+            const o = p.point
+            if (o && o.open !== undefined && o.close !== undefined) {
+              lines.push(`${dot} ${p.series.name}`)
+              lines.push(
+                `O ${fmtPrice(o.open)}  H ${fmtPrice(o.high ?? o.close)}  L ${fmtPrice(o.low ?? o.close)}  C ${fmtPrice(o.close)}`,
+              )
+            } else if (p.y !== undefined && p.y !== null) {
+              lines.push(`${dot} ${p.series.name}: <b>${fmtPrice(p.y)}</b>`)
+            }
+          }
+
+          const st = stages.get(x)
+          if (st) {
+            lines.push(
+              `<span style="color:${STAGE_HEX[st.n]}">●</span> <b>${st.label}</b>${indicative ? ' (indicative)' : ''}`,
+            )
+            lines.push(`Price vs ${maLabel}: ${pct(st.priceVsMa)} · MA slope: ${pct(st.slope)}`)
+            if (st.volume) lines.push(`Volume: ${st.volume.ratio.toFixed(1)}×${st.volume.confirmed ? ' ✓' : ''}`)
+          } else {
+            lines.push(`<span style="color:#6b7280">Stage: n/a (not enough bars for ${maLabel})</span>`)
+          }
+          return lines.join('<br/>')
+        },
+      },
       legend: { enabled: true },
       series: [priceSeries, maSeries],
     }
-  }, [symbol, bars, ma, type, maLabel, height])
+  }, [symbol, bars, ma, type, maLabel, timeframe, stages, indicative, height])
 
   // key={type} remounts the chart when switching candles/line so the series type swaps cleanly
   return <HighchartsReact key={type} highcharts={Highcharts} constructorType="stockChart" options={options} />
@@ -448,6 +520,18 @@ export default function MarketStageSection() {
   const bars = useMemo(() => (raw[active] ? toBars(raw[active], timeframe) : []), [raw, active, timeframe])
   const ma = useMemo(() => sma(bars, maPeriod), [bars, maPeriod])
   const stage = useMemo(() => stageOf(bars, ma, maPeriod, timeframe), [bars, ma, maPeriod, timeframe])
+
+  // Stage at every bar (keyed by the bar's x value) for the chart tooltip
+  const stageByTime = useMemo(() => {
+    const map = new Map<number, StageCore>()
+    for (let i = 0; i < ma.length; i++) {
+      const s = stageAt(bars, ma, maPeriod, i)
+      if (s) map.set(isoToUtcMs(ma[i].time), s)
+    }
+    return map
+  }, [bars, ma, maPeriod])
+  const indicative = !(timeframe === '1wk' && maPeriod === 30)
+
   const hasOhlc = useMemo(
     () => (raw[active] ?? []).some((p) => p.open !== undefined && p.high !== undefined && p.low !== undefined),
     [raw, active],
@@ -620,7 +704,17 @@ export default function MarketStageSection() {
       )}
       {bars.length > 0 && (
         <>
-          <PriceChart symbol={active} bars={bars} ma={ma} type={effectiveType} maLabel={maLabel} height={chartHeight} />
+          <PriceChart
+            symbol={active}
+            bars={bars}
+            ma={ma}
+            type={effectiveType}
+            maLabel={maLabel}
+            timeframe={timeframe}
+            stages={stageByTime}
+            indicative={indicative}
+            height={chartHeight}
+          />
           {ma.length === 0 && (
             <p className="text-xs text-amber-700">
               Not enough bars for a {maLabel}. Lower the period or use a shorter timeframe.
