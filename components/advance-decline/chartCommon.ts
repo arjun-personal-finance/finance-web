@@ -43,22 +43,42 @@ export function useLatest<T>(value: T): RefObject<T> {
   return ref
 }
 
-/** afterSetExtremes handler: reports user zooms/navigator drags, ignores our own sync calls. */
+// While the user drags/pans, Highcharts fires afterSetExtremes on every step. Report at most once per
+// animation frame. State lives at module level because the charts build a fresh handler per event.
+let extremesFrame = 0
+let queuedReport: { report: (z: ZoomRange | null) => void; zoom: ZoomRange | null } | null = null
+
+/** afterSetExtremes handler: reports user zooms/pans/navigator drags (batched per frame), ignores our own sync calls. */
 export function makeExtremesHandler(report: (z: ZoomRange | null) => void) {
   return function (e: Highcharts.AxisSetExtremesEventObject) {
     if (e.trigger === 'sync') return
     const { min, max, dataMin, dataMax } = e
-    if (typeof min !== 'number' || typeof max !== 'number') return report(null)
-    const full = typeof dataMin === 'number' && typeof dataMax === 'number' && min <= dataMin && max >= dataMax
-    report(full ? null : { min, max })
+    let zoom: ZoomRange | null
+    if (typeof min !== 'number' || typeof max !== 'number') {
+      zoom = null
+    } else {
+      const full = typeof dataMin === 'number' && typeof dataMax === 'number' && min <= dataMin && max >= dataMax
+      zoom = full ? null : { min, max }
+    }
+    queuedReport = { report, zoom }
+    if (extremesFrame) return
+    extremesFrame = requestAnimationFrame(() => {
+      extremesFrame = 0
+      const q = queuedReport
+      queuedReport = null
+      if (q) q.report(q.zoom)
+    })
   }
 }
 
 /** Applies the shared zoom to this chart (no event loop thanks to trigger 'sync'). */
 export function useApplyZoom(chartRef: RefObject<{ chart?: Highcharts.Chart } | null>, zoom: ZoomRange | null, dataKey: unknown) {
   useEffect(() => {
-    const axis = chartRef.current?.chart?.xAxis?.[0]
-    if (!axis) return
+    const chart = chartRef.current?.chart
+    const axis = chart?.xAxis?.[0]
+    if (!chart || !axis) return
+    // This chart is the one being dragged/panned right now: it is the source of `zoom`, so don't pull it back.
+    if ((chart as unknown as { mouseIsDown?: string | false }).mouseIsDown) return
     const { min, max, dataMin, dataMax } = axis.getExtremes()
     if (zoom === null) {
       if (min !== dataMin || max !== dataMax) axis.setExtremes(undefined, undefined, true, false, { trigger: 'sync' })
@@ -97,14 +117,21 @@ export function baseOptions(opts: {
   navigator?: boolean
 }): Highcharts.Options {
   return {
-    chart: { height: opts.height, animation: false, zooming: { type: 'x' }, spacingRight: 8 },
+    chart: {
+      height: opts.height,
+      animation: false,
+      // Click-and-drag pans horizontally (no selection box). Pinch still zooms on touch screens.
+      panning: { enabled: true, type: 'x' },
+      zooming: { pinchType: 'x' },
+      spacingRight: 8,
+    },
     credits: { enabled: false },
     title: { text: undefined },
     rangeSelector: { enabled: false },
     scrollbar: { enabled: false },
     navigator: { enabled: !!opts.navigator, height: 36 },
     legend: { enabled: true, align: 'left', verticalAlign: 'bottom', symbolRadius: 0, symbolWidth: 14, symbolHeight: 14 },
-    tooltip: { shared: true, split: false, formatter: sharedTooltipFormatter as unknown as Highcharts.TooltipFormatterCallbackFunction},
+    tooltip: { shared: true, split: false, formatter: sharedTooltipFormatter as unknown as Highcharts.TooltipFormatterCallbackFunction },
     xAxis: {
       type: 'datetime',
       crosshair: true,
