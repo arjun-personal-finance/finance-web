@@ -5,7 +5,6 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { isAdmin, isAuthenticated } from '@/lib/auth'
 import {
-  DEFAULT_NET_EMA,
   DEFAULT_TIMEFRAME,
   INDEX_OPTIONS,
   alignQuoteToAd,
@@ -15,7 +14,7 @@ import {
   quoteRangeFor,
   rebaseTo100,
 } from '@/lib/advanceDecline'
-import type { AdResponse, MetaResponse, QuoteLine, QuotePoint } from '@/lib/advanceDecline'
+import type { AdPoint, Dataset, MetaResponse, QuoteLine, QuotePoint } from '@/lib/advanceDecline'
 import ControlBar from '@/components/advance-decline/ControlBar'
 import type { ControlsState } from '@/components/advance-decline/ControlBar'
 import SummaryCards from '@/components/advance-decline/SummaryCards'
@@ -23,37 +22,51 @@ import AdLineChart from '@/components/advance-decline/AdLineChart'
 import NetAdvancesChart from '@/components/advance-decline/NetAdvancesChart'
 import RatioChart from '@/components/advance-decline/RatioChart'
 import MarketStageSection from '@/components/advance-decline/MarketStageSection'
+import MomentumSection from '@/components/advance-decline/MomentumSection'
+import { buildSeries } from '@/components/advance-decline/adSeries'
+import { computeMomentum } from '@/components/advance-decline/momentum'
 import type { ZoomRange } from '@/components/advance-decline/chartCommon'
 
 const INITIAL_CONTROLS: ControlsState = {
   dataset: 'daily',
   timeframe: DEFAULT_TIMEFRAME.daily,
   cumSmaPeriods: [],
-  netEmaPeriod: DEFAULT_NET_EMA.daily,
   indexLabel: INDEX_OPTIONS[0].label,
-  compareEnabled: false,
   compareSymbols: [],
 }
 
-const isAbortError = (e: unknown) => e instanceof DOMException && e.name === 'AbortError'
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong')
+
+/** Loads the full history of one dataset (once, or again on retry). */
+function useFullHistory(dataset: Dataset, enabled: boolean, reloadToken: number) {
+  const [data, setData] = useState<AdPoint[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!enabled) return
+    const ctrl = new AbortController()
+    setError(null)
+    fetchAdvanceDecline({ dataset, timeframe: 'all', ma: [], ema: [], signal: ctrl.signal })
+      .then((res) => setData(res.data))
+      .catch((e: unknown) => {
+        if (!ctrl.signal.aborted) setError(messageOf(e))
+      })
+    return () => ctrl.abort()
+  }, [dataset, enabled, reloadToken])
+
+  return { data, error }
+}
 
 export default function AdvanceDeclinePage() {
   const router = useRouter()
   const [ready, setReady] = useState(false)
   const [admin, setAdmin] = useState(false)
-
   const [controls, setControls] = useState<ControlsState>(INITIAL_CONTROLS)
   const patchControls = useCallback((patch: Partial<ControlsState>) => setControls((c) => ({ ...c, ...patch })), [])
-
-  const [ad, setAd] = useState<AdResponse | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
   const [reloadToken, setReloadToken] = useState(0)
   const [meta, setMeta] = useState<MetaResponse | null>(null)
   const [zoom, setZoom] = useState<ZoomRange | null>(null)
 
-  // ---- auth gate -----------------------------------------------------------
   useEffect(() => {
     if (!isAuthenticated()) {
       router.replace('/')
@@ -63,41 +76,28 @@ export default function AdvanceDeclinePage() {
     setReady(true)
   }, [router])
 
-  // ---- coverage / freshness (once) -----------------------------------------
   useEffect(() => {
     if (!ready) return
     const ctrl = new AbortController()
     fetchAdvanceDeclineMeta(ctrl.signal)
       .then(setMeta)
-      .catch(() => undefined) // freshness label is optional
+      .catch(() => undefined)
     return () => ctrl.abort()
   }, [ready])
 
-  // ---- A/D series ----------------------------------------------------------
-  const { dataset, timeframe, cumSmaPeriods, netEmaPeriod } = controls
-  const sma = useMemo(() => [...cumSmaPeriods].sort((a, b) => a - b), [cumSmaPeriods])
+  // ---- data: load once, slice and average in the browser -------------------
+  const { dataset, timeframe, cumSmaPeriods } = controls
+  const daily = useFullHistory('daily', ready, reloadToken)
+  const monthly = useFullHistory('monthly', ready && dataset === 'monthly', reloadToken)
+  const { data: full, error } = dataset === 'daily' ? daily : monthly
 
-  useEffect(() => {
-    if (!ready) return
-    const ctrl = new AbortController() // a newer request cancels the older one: no stale charts
-    setLoading(true)
-    setError(null)
-    fetchAdvanceDecline({ dataset, timeframe, ma: sma, ema: [netEmaPeriod], signal: ctrl.signal })
-      .then((res) => {
-        setAd(res)
-        setZoom(null)
-        setLoading(false)
-      })
-      .catch((e: unknown) => {
-        if (isAbortError(e)) return
-        setError(messageOf(e))
-        setLoading(false)
-      })
-    return () => ctrl.abort()
-  }, [ready, dataset, timeframe, sma, netEmaPeriod, reloadToken])
+  const visible = useMemo(
+    () => (full ? buildSeries(full, dataset, timeframe, [...cumSmaPeriods].sort((a, b) => a - b)) : null),
+    [full, dataset, timeframe, cumSmaPeriods],
+  )
+  const momentum = useMemo(() => (daily.data ? computeMomentum(daily.data) : null), [daily.data])
 
-  // Ignore a response that belongs to the other dataset (while a dataset switch is loading).
-  const visible = ad && ad.dataset === dataset ? ad : null
+  useEffect(() => setZoom(null), [dataset, timeframe])
 
   // ---- quotes ----------------------------------------------------------------
   const primary = INDEX_OPTIONS.find((o) => o.label === controls.indexLabel) ?? INDEX_OPTIONS[0]
@@ -123,8 +123,8 @@ export default function AdvanceDeclinePage() {
         if (hit) return { symbol, points: hit, error: null as string | null }
         try {
           const points = await fetchQuoteHistory(symbol, range.start, range.end)
-          // Don't cache empty results: the price API returns [] on rate limits/errors
-          if (points.length > 0) quoteCache.current.set(cacheKey, points)
+          if (points.length === 0) return { symbol, points: null, error: 'no data' }
+          quoteCache.current.set(cacheKey, points)
           return { symbol, points, error: null as string | null }
         } catch (e: unknown) {
           return { symbol, points: null, error: messageOf(e) }
@@ -146,7 +146,7 @@ export default function AdvanceDeclinePage() {
     }
   }, [range, rangeKey, primary.symbol, compareKey])
 
-  const indexed = controls.compareEnabled && controls.compareSymbols.length > 0
+  const indexed = controls.compareSymbols.length > 0
   const quoteLines = useMemo<QuoteLine[]>(() => {
     if (!visible || quotes.rangeKey !== rangeKey) return []
     const list = [{ symbol: primary.symbol, label: primary.label }, ...controls.compareSymbols.map((s) => ({ symbol: s, label: s }))]
@@ -158,32 +158,25 @@ export default function AdvanceDeclinePage() {
       })
   }, [visible, quotes, rangeKey, primary.symbol, primary.label, controls.compareSymbols, indexed])
 
-  // ---- render ----------------------------------------------------------------
   if (!ready) {
-    return (
-      <main className="min-h-screen bg-gray-50 p-4 md:p-8">
-        <div className="max-w-7xl mx-auto flex items-center justify-center text-gray-600">Loading...</div>
-      </main>
-    )
+    return <main className="min-h-screen bg-gray-50 p-8 text-center text-gray-600">Loading...</main>
   }
 
   const points = visible?.data ?? []
   const last = points.length > 0 ? points[points.length - 1] : null
-  const emaValue = last?.ema?.[String(netEmaPeriod)] ?? null
   const dataLast = (dataset === 'daily' ? meta?.daily.last : meta?.monthly.last) ?? null
-  const isEmpty = !!visible && points.length === 0
 
   return (
     <main className="min-h-screen bg-gray-50 p-4 md:p-8">
       <div className="max-w-7xl mx-auto space-y-6">
         <MarketStageSection />
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h1 className="text-3xl font-bold text-gray-900">Historical Advance/Declines</h1>
-            <p className="text-gray-600 text-sm">NSE advance/decline line, ratio and breadth momentum vs Nifty</p>
-          </div>
+        <div>
+          <h1 className="text-3xl font-bold text-gray-900">Historical Advance/Declines</h1>
+          <p className="text-gray-600 text-sm">NSE advance/decline line, ratio and net advances vs index</p>
         </div>
+
+        <ControlBar {...controls} primarySymbol={primary.symbol} quoteErrors={quoteErrors} onChange={patchControls} />
 
         {last && (
           <SummaryCards
@@ -192,27 +185,14 @@ export default function AdvanceDeclinePage() {
             latestRatio={last.ratio}
             latestNet={last.net}
             cumAdChange={last.cum_ad}
-            latestEma={emaValue}
-            emaPeriod={netEmaPeriod}
             dataLast={dataLast}
           />
         )}
 
-        <ControlBar
-          {...controls}
-          primarySymbol={primary.symbol}
-          quoteErrors={quoteErrors}
-          onChange={patchControls}
-        />
-
         {error && (
           <div role="alert" className="bg-red-50 text-red-800 rounded-md p-4 flex items-center justify-between gap-4">
             <p>Could not load advance/decline data: {error}</p>
-            <button
-              type="button"
-              onClick={() => setReloadToken((t) => t + 1)}
-              className="px-4 py-2 bg-white border border-red-200 rounded-md hover:bg-red-100 text-sm font-medium"
-            >
+            <button type="button" onClick={() => setReloadToken((t) => t + 1)} className="px-4 py-2 bg-white border border-red-200 rounded-md text-sm font-medium">
               Retry
             </button>
           </div>
@@ -220,39 +200,32 @@ export default function AdvanceDeclinePage() {
 
         {!error && Object.keys(quoteErrors).length > 0 && (
           <div role="status" className="bg-amber-50 text-amber-800 rounded-md p-3 text-sm">
-            Could not load price history for: {Object.entries(quoteErrors).map(([s, m]) => `${s} (${m})`).join(', ')}. The A/D charts are unaffected.
+            Could not load price history for: {Object.entries(quoteErrors).map(([s, m]) => `${s} (${m})`).join(', ')}.
           </div>
         )}
 
-        {isEmpty && !error && (
+        {visible && points.length === 0 && (
           <div className="bg-white rounded-lg shadow-md p-8 text-center text-gray-600 border border-gray-200">
-            No data yet.{' '}
-            {admin && (
-              <Link href="/admin" className="text-blue-600 font-medium">
-                Run ingestion from the Admin page
-              </Link>
-            )}
+            No data yet. {admin && <Link href="/admin" className="text-blue-600 font-medium">Run ingestion from the Admin page</Link>}
           </div>
         )}
 
-        {!visible && !error && loading && (
-          <div className="bg-white rounded-lg shadow-md p-8 text-center text-gray-500 border border-gray-200" aria-busy="true">
-            Loading charts...
-          </div>
+        {!visible && !error && (
+          <div className="bg-white rounded-lg shadow-md p-8 text-center text-gray-500 border border-gray-200">Loading charts...</div>
         )}
 
         {visible && points.length > 0 && (
-          <div className={`space-y-6 transition-opacity ${loading ? 'opacity-60' : ''}`} aria-busy={loading}>
+          <div className="space-y-6">
             <AdLineChart points={points} maPeriods={visible.ma_periods} quotes={quoteLines} indexed={indexed} dataset={dataset} zoom={zoom} onZoomChange={setZoom} />
-            <NetAdvancesChart points={points} emaPeriod={netEmaPeriod} zoom={zoom} onZoomChange={setZoom} />
+            <NetAdvancesChart points={points} zoom={zoom} onZoomChange={setZoom} />
             <RatioChart points={points} quotes={quoteLines} indexed={indexed} zoom={zoom} onZoomChange={setZoom} />
             {dataset === 'monthly' && (
-              <p className="text-xs text-gray-500">
-                Monthly values are NSE monthly averages of the daily counts, so the cumulative line is a proxy.
-              </p>
+              <p className="text-xs text-gray-500">Monthly values are NSE monthly averages of the daily counts, so the cumulative line is a proxy.</p>
             )}
           </div>
         )}
+
+        <MomentumSection momentum={momentum} error={daily.error} index={primary} />
       </div>
     </main>
   )

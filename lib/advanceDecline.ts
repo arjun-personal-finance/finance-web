@@ -134,10 +134,10 @@ const tf = (values: string[]): TimeframeOption[] =>
   values.map((v) => ({ value: v, label: v === 'all' ? 'All' : v.toUpperCase() }))
 
 export const TIMEFRAMES: Record<Dataset, TimeframeOption[]> = {
-  daily: tf(['1w', '1m', '3m', '6m', '1y', '3y', '5y', '10y', 'all']),
-  monthly: tf(['3m', '6m', '1y', '3y', '5y', '10y', 'all']),
+  daily: tf(['6m', '1y', '3y', '5y', '10y', 'all']),
+  monthly: tf(['1y', '3y', '5y', '10y', 'all']),
 }
-export const DEFAULT_TIMEFRAME: Record<Dataset, string> = { daily: '1y', monthly: '5y' }
+export const DEFAULT_TIMEFRAME: Record<Dataset, string> = { daily: '3y', monthly: '5y' }
 export const RATIO_SMA_OPTIONS: Record<Dataset, number[]> = {
   daily: [10, 20, 50, 100, 200],
   monthly: [3, 6, 12, 24],

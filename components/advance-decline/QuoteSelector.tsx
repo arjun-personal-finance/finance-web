@@ -26,9 +26,10 @@ export default function QuoteSelector({
   const [message, setMessage] = useState<string | null>(null)
 
   const addSymbol = (raw: string) => {
-    const symbol = raw.trim().toUpperCase()
+    let symbol = raw.trim().toUpperCase()
     if (!symbol) return
     if (!SYMBOL_RE.test(symbol)) return setMessage('Use letters, digits and ^ . & = - _ only (max 20 characters).')
+    if (!/[.^=]|-USD$/.test(symbol)) symbol += '.NS' // RELIANCE -> RELIANCE.NS, BAJAJ-AUTO -> BAJAJ-AUTO.NS
     if (symbol === primarySymbol.toUpperCase() || symbols.includes(symbol)) return setMessage(`${symbol} is already on the chart.`)
     if (symbols.length >= MAX_COMPARE_SYMBOLS) return setMessage(`You can compare up to ${MAX_COMPARE_SYMBOLS} quotes.`)
     setMessage(null)
