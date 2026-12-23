@@ -145,11 +145,66 @@ export const RATIO_SMA_OPTIONS: Record<Dataset, number[]> = {
 export const NET_EMA_OPTIONS: Record<Dataset, number[]> = { daily: [5, 10, 20], monthly: [3, 6] }
 export const DEFAULT_NET_EMA: Record<Dataset, number> = { daily: 10, monthly: 3 }
 
-// VERIFY: these must be symbols your quote service (getHistoricalPriceData) accepts.
-export const INDEX_OPTIONS: { label: string; symbol: string }[] = [
-  { label: 'Nifty 50', symbol: '^NSEI' },
-  { label: 'Nifty 500', symbol: '^CRSLDX' },
+export interface IndexOption {
+  label: string
+  symbol: string // Yahoo Finance ticker
+}
+
+// Some of these may have little daily history on Yahoo; the chart then shows only a few bars or "no data".
+export const INDEX_GROUPS: { group: string; options: IndexOption[] }[] = [
+  {
+    group: 'Broad market',
+    options: [
+      { label: 'Nifty 50', symbol: '^NSEI' },
+      { label: 'Nifty Next 50', symbol: '^NSMIDCP' },
+      { label: 'Nifty 100', symbol: '^CNX100' },
+      { label: 'Nifty 200', symbol: '^CNX200' },
+      { label: 'Nifty 500', symbol: '^CRSLDX' },
+      { label: 'Nifty Midcap 50', symbol: '^NSEMDCP50' },
+      { label: 'Nifty Midcap 100', symbol: 'NIFTY_MIDCAP_100.NS' },
+      { label: 'Nifty Midcap 150', symbol: 'NIFTYMIDCAP150.NS' },
+      { label: 'Nifty Smallcap 100', symbol: '^CNXSC' },
+      { label: 'Nifty Smallcap 250', symbol: 'NIFTYSMLCAP250.NS' },
+    ],
+  },
+  {
+    group: 'Sectoral',
+    options: [
+      { label: 'Nifty Bank', symbol: '^NSEBANK' },
+      { label: 'Nifty Auto', symbol: '^CNXAUTO' },
+      { label: 'Nifty Financial Services', symbol: 'NIFTY_FIN_SERVICE.NS' },
+      { label: 'Nifty FMCG', symbol: '^CNXFMCG' },
+      { label: 'Nifty IT', symbol: '^CNXIT' },
+      { label: 'Nifty Media', symbol: '^CNXMEDIA' },
+      { label: 'Nifty Metal', symbol: '^CNXMETAL' },
+      { label: 'Nifty Pharma', symbol: '^CNXPHARMA' },
+      { label: 'Nifty PSU Bank', symbol: '^CNXPSUBANK' },
+      { label: 'Nifty Private Bank', symbol: 'NIFTY_PVT_BANK.NS' },
+      { label: 'Nifty Realty', symbol: '^CNXREALTY' },
+      { label: 'Nifty Consumer Durables', symbol: 'NIFTY_CONSR_DURBL.NS' },
+      { label: 'Nifty Oil & Gas', symbol: 'NIFTY_OIL_AND_GAS.NS' },
+      { label: 'Nifty Healthcare', symbol: 'NIFTY_HEALTHCARE.NS' },
+    ],
+  },
+  {
+    group: 'Thematic',
+    options: [
+      { label: 'Nifty Energy', symbol: '^CNXENERGY' },
+      { label: 'Nifty Infrastructure', symbol: '^CNXINFRA' },
+      { label: 'Nifty Commodities', symbol: '^CNXCMDT' },
+      { label: 'Nifty India Consumption', symbol: '^CNXCONSUM' },
+      { label: 'Nifty PSE', symbol: '^CNXPSE' },
+      { label: 'Nifty MNC', symbol: '^CNXMNC' },
+      { label: 'Nifty CPSE', symbol: 'NIFTY_CPSE.NS' },
+    ],
+  },
 ]
+
+// Flat list for lookups. The first entry (Nifty 50) is the default.
+export const INDEX_OPTIONS: IndexOption[] = INDEX_GROUPS.flatMap((g) => g.options)
+
+/** Index name for a ticker; any other symbol is returned unchanged. */
+export const symbolLabel = (symbol: string): string => INDEX_OPTIONS.find((o) => o.symbol === symbol)?.label ?? symbol
 export const MAX_COMPARE_SYMBOLS = 3
 
 // ---------------------------------------------------------------------------

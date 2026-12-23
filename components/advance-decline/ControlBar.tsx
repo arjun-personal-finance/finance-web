@@ -3,6 +3,7 @@
 import type { ReactNode } from 'react'
 import { DEFAULT_TIMEFRAME, INDEX_OPTIONS, RATIO_SMA_OPTIONS, TIMEFRAMES } from '@/lib/advanceDecline'
 import type { Dataset } from '@/lib/advanceDecline'
+import IndexSelect from './IndexSelect'
 import QuoteSelector from './QuoteSelector'
 
 export interface ControlsState {
@@ -60,18 +61,10 @@ export default function ControlBar(props: ControlBarProps) {
           ))}
         </Group>
         <Group label="Index">
-          <select
-            aria-label="Index"
-            value={indexLabel}
-            onChange={(e) => onChange({ indexLabel: e.target.value })}
-            className="px-2 py-1 border border-gray-300 rounded-md text-sm bg-white"
-          >
-            {INDEX_OPTIONS.map((o) => (
-              <option key={o.label} value={o.label}>
-                {o.label}
-              </option>
-            ))}
-          </select>
+          <IndexSelect
+            value={INDEX_OPTIONS.find((o) => o.label === indexLabel)?.symbol ?? ''}
+            onChange={(o) => onChange({ indexLabel: o.label })}
+          />
         </Group>
         <Group label="Cumulative A/D SMA">
           {RATIO_SMA_OPTIONS[dataset].map((p) => (

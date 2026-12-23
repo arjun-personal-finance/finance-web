@@ -3,9 +3,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import Highcharts from 'highcharts/highstock'
 import HighchartsReact from 'highcharts-react-official'
-import { fetchQuoteHistory, isoToUtcMs } from '@/lib/advanceDecline'
+import { fetchQuoteHistory, isoToUtcMs, symbolLabel } from '@/lib/advanceDecline'
 import type { QuotePoint } from '@/lib/advanceDecline'
 import { FullscreenButton, useFullscreen } from './fullscreen'
+import IndexSelect from './IndexSelect'
 
 type Timeframe = '1d' | '1wk' | '1mo'
 type ChartType = 'candles' | 'line'
@@ -540,14 +541,18 @@ export default function MarketStageSection() {
   const unit = timeframe === '1d' ? 'D' : timeframe === '1wk' ? 'W' : 'M'
   const maLabel = `${maPeriod}${unit} MA`
 
+  const showSymbol = (s: string) => {
+    setMessage(null)
+    setSymbols((list) => (list.includes(s) ? list : [...list, s]))
+    setActive(s)
+  }
+
   const addSymbol = () => {
     let s = input.trim().toUpperCase()
     if (!s) return
     if (!SYMBOL_RE.test(s)) return setMessage('Use letters, digits and ^ . & = - _ only (max 20 characters).')
     if (!/[.^=]/.test(s)) s += '.NS' // plain NSE ticker -> Yahoo format; use e.g. 500325.BO for BSE
-    setMessage(null)
-    setSymbols((list) => (list.includes(s) ? list : [...list, s]))
-    setActive(s)
+    showSymbol(s)
     setInput('')
   }
   const removeSymbol = (s: string) => {
@@ -592,6 +597,7 @@ export default function MarketStageSection() {
       {/* quote input */}
       <div className="space-y-2">
         <div className="flex flex-wrap items-center gap-2">
+          <IndexSelect value={active} onChange={(o) => showSymbol(o.symbol)} />
           <input
             value={input}
             onChange={(e) => setInput(e.target.value)}
@@ -623,10 +629,10 @@ export default function MarketStageSection() {
                 onClick={() => setActive(s)}
                 title={errors[s]}
               >
-                {s}
+                {symbolLabel(s)}
                 <button
                   type="button"
-                  aria-label={`Remove ${s}`}
+                  aria-label={`Remove ${symbolLabel(s)}`}
                   onClick={(e) => {
                     e.stopPropagation()
                     removeSymbol(s)
@@ -693,19 +699,19 @@ export default function MarketStageSection() {
       {/* body */}
       {errors[active] && (
         <div role="alert" className="bg-red-50 text-red-800 rounded-md p-3 text-sm">
-          Could not load {active}: {errors[active]}
+          Could not load {symbolLabel(active)}: {errors[active]}
         </div>
       )}
       {!active && <p className="text-gray-500 text-sm">Add a quote to begin.</p>}
       {active && loading && !raw[active] && (
         <p className="text-gray-500 text-sm" aria-busy="true">
-          Loading {active}...
+          Loading {symbolLabel(active)}...
         </p>
       )}
       {bars.length > 0 && (
         <>
           <PriceChart
-            symbol={active}
+            symbol={symbolLabel(active)}
             bars={bars}
             ma={ma}
             type={effectiveType}

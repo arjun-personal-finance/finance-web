@@ -149,7 +149,8 @@ export default function AdvanceDeclinePage() {
   const indexed = controls.compareSymbols.length > 0
   const quoteLines = useMemo<QuoteLine[]>(() => {
     if (!visible || quotes.rangeKey !== rangeKey) return []
-    const list = [{ symbol: primary.symbol, label: primary.label }, ...controls.compareSymbols.map((s) => ({ symbol: s, label: s }))]
+    const compare = controls.compareSymbols.filter((s) => s !== primary.symbol) // never plot the selected index twice
+    const list = [{ symbol: primary.symbol, label: primary.label }, ...compare.map((s) => ({ symbol: s, label: s }))]
     return list
       .filter((q) => quotes.bySymbol[q.symbol])
       .map((q) => {
